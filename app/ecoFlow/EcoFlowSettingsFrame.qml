@@ -5,7 +5,7 @@ import qb.components 1.0
 
 Widget {
     id: root
-    property EcoFlowApp app
+    // Widget already supplies the owning app reference.
     anchors.fill: parent
     onShown: content.prepare()
 

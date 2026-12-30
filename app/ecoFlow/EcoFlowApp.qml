@@ -9,7 +9,8 @@ App {
     id: root
     property url overviewUrl: "EcoFlowOverview.qml"
     property url settingsFrameUrl: "EcoFlowSettingsFrame.qml"
-    property EcoFlowSettingsFrame ecoFlowSettingsFrame
+    // Avoid a circular QML type dependency during app discovery.
+    property var ecoFlowSettingsFrame: null
     property EcoFlowOverview ecoflowOverview
     property var telemetry: Telemetry.empty("Waiting for data")
 
