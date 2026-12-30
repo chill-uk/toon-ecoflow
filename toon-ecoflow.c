@@ -25,6 +25,10 @@
 #define DEV "a671f811-92cf-4e31-bd05-80c3782a2eb2"
 #define MAX_WH INT64_C(2147483647) /* conservative Toon integer logger limit */
 #define TIMEOUT 2500
+#define MODBUS_TIMEOUT 5000
+static unsigned request_gap_ms=2000;
+static int verbose;
+static int64_t last_request_end=-1;
 static volatile sig_atomic_t stop;
 static uint16_t tx;
 static void handle_signal(int s) { (void)s; stop=1; }
@@ -37,10 +41,11 @@ static int ready(int fd, short events, int64_t end) {
     struct pollfd p={fd,events,0};
     for (;;) {
         int64_t left=end-mono();
-        if (stop || left<=0) return -1;
+        if (stop || left<=0) {errno=stop?EINTR:ETIMEDOUT;return -1;}
         int n=poll(&p,1,(int)left);
-        if(n>0) return (p.revents & events)?0:-1;
-        if(n==0 || errno!=EINTR) return -1;
+        if(n>0) {if(p.revents & events)return 0;errno=ECONNRESET;return -1;}
+        if(n==0){errno=ETIMEDOUT;return -1;}
+        if(errno!=EINTR)return -1;
     }
 }
 static int connect4(const char *ip, unsigned port) {
@@ -53,10 +58,11 @@ static int connect4(const char *ip, unsigned port) {
     if(connect(fd,(struct sockaddr*)&a,sizeof a)<0) {
         if(errno!=EINPROGRESS || ready(fd,POLLOUT,mono()+TIMEOUT)) goto fail;
         int err=0; socklen_t len=sizeof err;
-        if(getsockopt(fd,SOL_SOCKET,SO_ERROR,&err,&len)<0 || err) goto fail;
+        if(getsockopt(fd,SOL_SOCKET,SO_ERROR,&err,&len)<0) goto fail;
+        if(err){errno=err;goto fail;}
     }
     return fd;
-fail: close(fd); return -1;
+fail: {int saved=errno;close(fd);errno=saved;return -1;}
 }
 static int transfer(int fd, void *buf, size_t n, int out, int64_t end) {
     unsigned char *p=buf;
@@ -64,31 +70,74 @@ static int transfer(int fd, void *buf, size_t n, int out, int64_t end) {
         if(ready(fd,out?POLLOUT:POLLIN,end)) return -1;
         ssize_t k=out?send(fd,p,n,MSG_NOSIGNAL):recv(fd,p,n,0);
         if(k<0 && (errno==EINTR || errno==EAGAIN || errno==EWOULDBLOCK)) continue;
-        if(k<=0) return -1;
+        if(k<=0) {if(k==0)errno=ECONNRESET;return -1;}
         p+=k; n-=(size_t)k;
     }
     return 0;
 }
 static uint16_t be16(const unsigned char *p){return (uint16_t)((p[0]<<8)|p[1]);}
 static void put16(unsigned char *p,uint16_t v){p[0]=(unsigned char)(v>>8);p[1]=(unsigned char)v;}
+/* Keep separate TCP connections, as in the working Solar Panel transport.
+ * Pace all requests (including retries); never overlap them. */
+static int wait_request_gap(void) {
+    if(last_request_end<0)return stop?-1:0;
+    for(;;){
+        int64_t now=mono(),left=last_request_end+request_gap_ms-now;
+        if(stop||now<0)return -1;
+        if(left<=0)return 0;
+        struct timespec pause={(time_t)(left/1000),(long)(left%1000)*1000000L};
+        if(nanosleep(&pause,NULL)&&errno!=EINTR)return -1;
+    }
+}
 static int read_regs(const char *ip,unsigned port,unsigned unit,uint16_t addr,unsigned count,uint16_t *words) {
     if(count<1 || count>3) return -1;
-    for(int attempt=0;attempt<2 && !stop;attempt++) {
-        unsigned char req[12]={0,0,0,0,0,6,0,3,0,0,0,0}, head[7],body[8];
-        uint16_t id=++tx; put16(req,id);req[6]=(unsigned char)unit;
+    for(int attempt=1;attempt<=3 && !stop;attempt++) {
+        unsigned char req[12]={0,0,0,0,0,6,0,3,0,0,0,0},head[7],body[8];
+        uint16_t id=++tx;put16(req,id);req[6]=(unsigned char)unit;
         put16(req+8,addr);put16(req+10,(uint16_t)count);
-        int fd=connect4(ip,port);
-        if(fd<0) continue;
-        int64_t end=mono()+TIMEOUT;
-        int ok=!transfer(fd,req,sizeof req,1,end) && !transfer(fd,head,sizeof head,0,end);
-        if(ok) {
-            unsigned len=be16(head+4);
-            ok=be16(head)==id && be16(head+2)==0 && head[6]==unit &&
-                len==3+count*2 && !transfer(fd,body,len-1,0,end) &&
-                body[0]==3 && body[1]==count*2;
+        if(wait_request_gap())return -1;
+        if(verbose)fprintf(stderr,"FC03 0x%04x count=%u tx=%u attempt=%d/3\n",addr,count,id,attempt);
+        const char *stage="connect";
+        int fd=connect4(ip,port),ok=0,permanent=0;
+        char detail[160]="";
+        if(fd<0)goto io_error;
+        int64_t end=mono()+MODBUS_TIMEOUT;
+        stage="send";
+        if(transfer(fd,req,sizeof req,1,end))goto io_error;
+        stage="response header";
+        if(transfer(fd,head,sizeof head,0,end))goto io_error;
+        unsigned len=be16(head+4);
+        if(be16(head)!=id||be16(head+2)!=0||head[6]!=unit||
+           len<3||len>sizeof body+1){
+            snprintf(detail,sizeof detail,"invalid MBAP: tx=%u expected=%u protocol=%u unit=%u length=%u",
+                     (unsigned)be16(head),(unsigned)id,(unsigned)be16(head+2),(unsigned)head[6],len);
+            goto done;
         }
-        close(fd);
-        if(ok) { for(unsigned i=0;i<count;i++) words[i]=be16(body+2+i*2);return 0; }
+        stage="response body";
+        if(transfer(fd,body,len-1,0,end))goto io_error;
+        if(len==3&&body[0]==0x83){
+            snprintf(detail,sizeof detail,"Modbus exception 0x%02x",body[1]);
+            permanent=body[1]>=1&&body[1]<=3;
+            goto done;
+        }
+        if(len!=3+count*2||body[0]!=3||body[1]!=count*2){
+            snprintf(detail,sizeof detail,"invalid FC03: length=%u function=0x%02x byte-count=%u",len,body[0],body[1]);
+            goto done;
+        }
+        for(unsigned i=0;i<count;i++)words[i]=be16(body+2+i*2);
+        ok=1;
+        goto done;
+io_error:
+        snprintf(detail,sizeof detail,"%s: %s",stage,strerror(errno));
+done:
+        if(fd>=0)close(fd);
+        last_request_end=mono();
+        if(ok){
+            if(verbose)fprintf(stderr,"FC03 0x%04x OK\n",addr);
+            return 0;
+        }
+        fprintf(stderr,"FC03 0x%04x attempt %d/3: %s\n",addr,attempt,detail);
+        if(permanent)break;
     }
     fprintf(stderr,"FC03 read failed: 0x%04x\n",addr);return -1;
 }
@@ -194,18 +243,20 @@ static int number(const char *s,unsigned lo,unsigned hi,unsigned *out){
     if(errno||!*s||*end||n<lo||n>hi)return -1;
     *out=(unsigned)n;return 0;
 }
-static void usage(void){fprintf(stderr,"Usage: toon-ecoflow --host IPv4 [--port 502] [--unit 1] [--interval 30] [--once] [--state PATH [--init]] [--publish-test]\n");}
+static void usage(void){fprintf(stderr,"Usage: toon-ecoflow --host IPv4 [--port 502] [--unit 1] [--interval 30] [--request-gap-ms 2000] [--verbose] [--once] [--state PATH [--init]] [--publish-test]\n");}
 int main(int argc,char **argv){
     const char *ip=NULL,*path=NULL;unsigned port=502,unit=1,interval=30;int once=0,init=0,pub=0,lock=-1,fd=-1,rc=0;
     for(int i=1;i<argc;i++){
         const char *a=argv[i];
         if(!strcmp(a,"--once"))once=1;
         else if(!strcmp(a,"--init"))init=1;
+        else if(!strcmp(a,"--verbose"))verbose=1;
         else if(!strcmp(a,"--publish-test"))pub=1;
         else if(i+1<argc&&!strcmp(a,"--host"))ip=argv[++i];
         else if(i+1<argc&&!strcmp(a,"--state"))path=argv[++i];
         else if(i+1<argc&&!strcmp(a,"--port")){if(number(argv[++i],1,65535,&port))goto bad;}
         else if(i+1<argc&&!strcmp(a,"--unit")){if(number(argv[++i],1,247,&unit))goto bad;}
+        else if(i+1<argc&&!strcmp(a,"--request-gap-ms")){if(number(argv[++i],0,10000,&request_gap_ms))goto bad;}
         else if(i+1<argc&&!strcmp(a,"--interval")){if(number(argv[++i],5,3600,&interval))goto bad;}
         else goto bad;
     }
@@ -222,8 +273,10 @@ int main(int argc,char **argv){
     }
     signal(SIGINT,handle_signal);signal(SIGTERM,handle_signal);signal(SIGPIPE,SIG_IGN);
     do{
-        struct sample s={0};int64_t now=(int64_t)time(NULL);
-        if(sample_read(ip,port,unit,&s)||now<=0){
+        struct sample s={0};
+        int read_result=sample_read(ip,port,unit,&s);
+        int64_t now=(int64_t)time(NULL);
+        if(read_result||now<=0){
             c.pending=0;puts("{\"result\":\"error\",\"status\":\"read-failed\"}");rc=1;
         }else{
             const char *status=advance(&c,&s,now);
