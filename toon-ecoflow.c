@@ -23,6 +23,7 @@
 
 #define ROOT "a671f811-92cf-4e31-bd05-80c3782a2eb1"
 #define DEV "a671f811-92cf-4e31-bd05-80c3782a2eb2"
+#define POWER_DEV "a671f811-92cf-4e31-bd05-80c3782a2eb4"
 #define MAX_WH INT64_C(2147483647) /* conservative Toon integer logger limit */
 #define TIMEOUT 2500
 #define MODBUS_TIMEOUT 5000
@@ -219,7 +220,8 @@ static int save(const char *path,const struct counter *c) {
     int result=fsync(fd);close(fd);return result;
 }
 static int frame(int fd,const char *xml){return transfer(fd,(void*)xml,strlen(xml)+1,1,mono()+TIMEOUT);}
-static int bxt_publish(int *fd,int64_t total) {
+static int bxt_publish(int *fd,int64_t total,double power) {
+    if(!isfinite(power)||power<0||power>100000)return -1;
     char msg[1024];
     if(*fd>=0){
         char sink[1024];ssize_t n;
@@ -232,8 +234,12 @@ static int bxt_publish(int *fd,int64_t total) {
         if(frame(*fd,msg))goto fail;
     }
     /* Reannounce before every test notification so restarted subscribers see it. */
-    if(frame(*fd,"<discovery nts=\"ssdp:alive\" uuid=\""ROOT"\" type=\"urn:schemas-hcb-hae-com:device:hcb-ecoflow-test:1\" version=\"v\"><device uuid=\""DEV"\" type=\"urn:schemas-hcb-hae-com:device:outputDevice\" intAddr=\"ecoflow_test\" version=\"1\"><service type=\"ElectricityQuantityMeter\" version=\"(null)\"/></device></discovery>"))goto fail;
+    if(frame(*fd,"<discovery nts=\"ssdp:alive\" uuid=\""ROOT"\" type=\"urn:schemas-hcb-hae-com:device:hcb-ecoflow-test:1\" version=\"v\"><device uuid=\""DEV"\" type=\"urn:schemas-hcb-hae-com:device:outputDevice\" intAddr=\"ecoflow_test\" version=\"1\"><service type=\"ElectricityQuantityMeter\" version=\"(null)\"/></device>"
+        "<device uuid=\""POWER_DEV"\" type=\"urn:schemas-hcb-hae-com:device:outputDevice\" intAddr=\"ecoflow_test_power\" version=\"1\"><service type=\"ElectricityFlowMeter\" version=\"(null)\"/></device></discovery>"))goto fail;
     snprintf(msg,sizeof msg,"<notify uuid=\""DEV"\" serviceid=\"urn:hcb-hae-com:serviceId:ElectricityQuantityMeter\"><CurrentElectricityQuantity>%"PRId64"</CurrentElectricityQuantity></notify>",total);
+    if(frame(*fd,msg))goto fail;
+    /* Publish rounded instantaneous watts, independently of checkpoint cadence. */
+    snprintf(msg,sizeof msg,"<notify uuid=\""POWER_DEV"\" serviceid=\"urn:hcb-hae-com:serviceId:ElectricityFlowMeter\"><CurrentElectricityFlow>%u</CurrentElectricityFlow></notify>",(unsigned)(power+0.5));
     if(frame(*fd,msg))goto fail;
     return 0;
 fail:close(*fd);*fd=-1;return -1;
@@ -286,7 +292,7 @@ int main(int argc,char **argv){
                 if(save(path,&c)){persisted=0;fprintf(stderr,"checkpoint failed; publication held\n");}
                 else{durable=c;checkpoint=mono();}
             }
-            int published=pub&&ok&&persisted&&durable.group&& !bxt_publish(&fd,durable.total);
+            int published=pub&&ok&&persisted&&durable.group&& !bxt_publish(&fd,durable.total,s.power);
             printf("{\"result\":\"ok\",\"groupId\":%"PRIu32",\"deviceCount\":%u,\"onlineCount\":%u,\"pvPowerW\":%.3f,\"rawSolarWh\":%"PRId64",\"adjustedSolarWh\":%"PRId64",\"status\":\"%s\",\"resetCount\":%u,\"publishedTest\":%s}\n",
                 s.group,s.devices,s.online,s.power,s.raw,c.total,status,c.resets,published?"true":"false");
             rc=ok&&persisted&&(!pub||published)?0:1;
