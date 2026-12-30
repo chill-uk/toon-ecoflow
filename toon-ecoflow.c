@@ -313,7 +313,7 @@ int main(int argc,char **argv){
                 else{durable=c;checkpoint=mono();}
             }
             int published=pub&&ok&&persisted&&durable.group&& !bxt_publish(&fd,durable.total,s.power);
-            struct battery b={0};const char *bs=NULL;
+            struct battery b={0.0,0,0};const char *bs=NULL;
             if(battery)bs=battery_read(ip,port,unit,&s,&b);
             printf("{\"result\":\"ok\",\"groupId\":%"PRIu32",\"deviceCount\":%u,\"onlineCount\":%u,\"pvPowerW\":%.3f,\"rawSolarWh\":%"PRId64",\"adjustedSolarWh\":%"PRId64",\"status\":\"%s\",\"resetCount\":%u,\"publishedTest\":%s",
                 s.group,s.devices,s.online,s.power,s.raw,c.total,status,c.resets,published?"true":"false");
