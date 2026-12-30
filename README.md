@@ -33,6 +33,24 @@ FC03 holding registers; zero-based wire addresses, high word first.
 
 References: [working Solar Panel plugin](https://github.com/chill-uk/solarpanel-plugins/tree/feature/ecoflow-stream-modbus) and [EcoFlow official HA integration](https://github.com/ecoflow-oasis-official/ha-ecoflow-official). These four register mappings have been exercised through the previous plugin on a five-device STREAM group with AC 5000 master. Per-model and additional battery registers are not yet independently verified. Read one group master, never sum individual group members. Read topology and group ID before and after the power/energy pair; hold counter if group or member count changes, if members are offline, or readings are suspect.
 
+## Optional battery telemetry preview
+
+```sh
+./toon-ecoflow --host MASTER_IPV4 --once --battery --verbose
+```
+
+The optional `--battery` flag adds a JSON battery object to successful solar samples. It does not publish battery metrics to BoxTalk or write a battery database. Without this flag the solar-only polling path is unchanged.
+
+| Wire address | Words | Meaning |
+|---|---:|---|
+| 0x9E4D | 2 | System battery power, signed float32 W |
+| 0x9E4F | 1 | System SOC, unsigned percent |
+| 0x9E68 | 2 | Full battery capacity, uint32 Wh |
+
+Source: [EcoFlow official HA register schema, pinned revision](https://github.com/ecoflow-oasis-official/ha-ecoflow-official/blob/26160a94eff37ae0fc319e8716dce0df2020477d/custom_components/ha_ecoflow_official/registers_schema.py), default address offset 40001. On the five-member AC 5000 master, these registers returned 8 W, 25% (corroborated by the user) and 16528 Wh. The capacity's scope and power sign convention still need independent validation; do not infer direction from sign yet. `estimatedStoredWh` is capacity × SOC / 100 rounded to Wh, not a measured energy counter or usable discharge guarantee.
+
+Battery reads use the same validated FC03 transport and add five requests including a topology/group recheck. Battery fields are null on incomplete, invalid, inconsistent or failed readings. Battery errors do not prevent an otherwise accepted solar sample from updating its counter or being published to the isolated test devices. Exit status still reflects the solar path; inspect the nested battery status separately. With the default two-second gap, optional battery polling adds at least ten seconds per cycle. No Modbus writes are used.
+
 ## Optional checkpoint and experimental publication
 
 ```sh
