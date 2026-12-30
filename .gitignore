@@ -1,0 +1,4 @@
+/toon-ecoflow
+/tests/test_counter
+*.o
+__pycache__/

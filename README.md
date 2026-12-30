@@ -51,3 +51,11 @@ The **developer-only** `--publish-test` flag requires a state file and publishes
 - Next: verified ARM build, controlled on-device preview, persistent BoxTalk reconnect tests, power and battery register verification, native solar logger migration, QML tiles and rollback-aware installer.
 
 BoxTalk protocol reference: [FreeToon P1Bridge](https://github.com/Ierlandfan/freetoon-lvgl/blob/main/p1bridge/p1bridge.c) (MIT, copyright 2026 Ierlandfan) and independent on-device testing. This implementation uses only unique experimental UUIDs and the demonstrated NUL-framed discovery/notification protocol; it never invokes SetRrdDeviceUuid.
+
+For a suitable external Toon 1 toolchain, build and run the preliminary ABI gate:
+```sh
+make clean
+make CC=/path/to/arm-linux-gnueabi-gcc CFLAGS="-Os -Wall -Wextra -Werror -std=c99 -march=armv5te -marm -mfloat-abi=soft"
+sh scripts/check-arm.sh toon-ecoflow /path/to/arm-linux-gnueabi-readelf
+```
+The gate deliberately rejects binaries with missing or incompatible kernel notes instead of stripping them to bypass checks. It is necessary but not sufficient: the firmware may lack individual symbols even when the version matches.
