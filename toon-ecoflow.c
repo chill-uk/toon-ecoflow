@@ -163,6 +163,25 @@ static int sample_read(const char *ip,unsigned port,unsigned unit,struct sample 
        !isfinite(s->power)||s->power<0||s->power>100000) return -1;
     s->raw=(int64_t)(kwh*1000+0.5);return 0;
 }
+/* Optional read-only battery snapshot. The solar sample's final topology
+ * check brackets the beginning of this snapshot. Recheck after battery reads
+ * and never use partial data or invent charge/discharge direction. */
+struct battery {double power;unsigned soc;uint32_t capacity;};
+static const char *battery_read(const char *ip,unsigned port,unsigned unit,
+                                const struct sample *s,struct battery *b) {
+    uint16_t p[2],soc[1],cap[2],t[3],g[2];
+    if(s->online!=s->devices)return "incomplete";
+    if(read_regs(ip,port,unit,0x9E4D,2,p)||read_regs(ip,port,unit,0x9E4F,1,soc)||
+       read_regs(ip,port,unit,0x9E68,2,cap)||
+       read_regs(ip,port,unit,0xAC41,3,t)||read_regs(ip,port,unit,0xAC45,2,g))
+        return "read-failed";
+    if(t[1]!=1||t[0]!=s->devices||t[2]!=s->online||
+       (((uint32_t)g[0]<<16)|g[1])!=s->group)return "topology-changed";
+    b->power=float32(p);b->soc=soc[0];b->capacity=((uint32_t)cap[0]<<16)|cap[1];
+    if(!isfinite(b->power)||fabs(b->power)>100000||b->soc>100||
+       !b->capacity||b->capacity>10000000)return "invalid";
+    return "ok";
+}
 struct counter {uint32_t group;unsigned devices;int64_t raw,total,updated;unsigned resets;
     int64_t first,last,pending_at;unsigned pending;};
 static int accepted(const char *s) {
@@ -249,14 +268,15 @@ static int number(const char *s,unsigned lo,unsigned hi,unsigned *out){
     if(errno||!*s||*end||n<lo||n>hi)return -1;
     *out=(unsigned)n;return 0;
 }
-static void usage(void){fprintf(stderr,"Usage: toon-ecoflow --host IPv4 [--port 502] [--unit 1] [--interval 30] [--request-gap-ms 2000] [--verbose] [--once] [--state PATH [--init]] [--publish-test]\n");}
+static void usage(void){fprintf(stderr,"Usage: toon-ecoflow --host IPv4 [--port 502] [--unit 1] [--interval 30] [--request-gap-ms 2000] [--verbose] [--battery] [--once] [--state PATH [--init]] [--publish-test]\n");}
 int main(int argc,char **argv){
-    const char *ip=NULL,*path=NULL;unsigned port=502,unit=1,interval=30;int once=0,init=0,pub=0,lock=-1,fd=-1,rc=0;
+    const char *ip=NULL,*path=NULL;unsigned port=502,unit=1,interval=30;int once=0,init=0,pub=0,battery=0,lock=-1,fd=-1,rc=0;
     for(int i=1;i<argc;i++){
         const char *a=argv[i];
         if(!strcmp(a,"--once"))once=1;
         else if(!strcmp(a,"--init"))init=1;
         else if(!strcmp(a,"--verbose"))verbose=1;
+        else if(!strcmp(a,"--battery"))battery=1;
         else if(!strcmp(a,"--publish-test"))pub=1;
         else if(i+1<argc&&!strcmp(a,"--host"))ip=argv[++i];
         else if(i+1<argc&&!strcmp(a,"--state"))path=argv[++i];
@@ -293,8 +313,19 @@ int main(int argc,char **argv){
                 else{durable=c;checkpoint=mono();}
             }
             int published=pub&&ok&&persisted&&durable.group&& !bxt_publish(&fd,durable.total,s.power);
-            printf("{\"result\":\"ok\",\"groupId\":%"PRIu32",\"deviceCount\":%u,\"onlineCount\":%u,\"pvPowerW\":%.3f,\"rawSolarWh\":%"PRId64",\"adjustedSolarWh\":%"PRId64",\"status\":\"%s\",\"resetCount\":%u,\"publishedTest\":%s}\n",
+            struct battery b={0};const char *bs=NULL;
+            if(battery)bs=battery_read(ip,port,unit,&s,&b);
+            printf("{\"result\":\"ok\",\"groupId\":%"PRIu32",\"deviceCount\":%u,\"onlineCount\":%u,\"pvPowerW\":%.3f,\"rawSolarWh\":%"PRId64",\"adjustedSolarWh\":%"PRId64",\"status\":\"%s\",\"resetCount\":%u,\"publishedTest\":%s",
                 s.group,s.devices,s.online,s.power,s.raw,c.total,status,c.resets,published?"true":"false");
+            if(bs){
+                printf(",\"battery\":{\"status\":\"%s\"",bs);
+                if(!strcmp(bs,"ok")){
+                    uint32_t stored=(uint32_t)(((uint64_t)b.capacity*b.soc+50)/100);
+                    printf(",\"powerW\":%.3f,\"socPercent\":%u,\"fullCapacityWh\":%"PRIu32",\"estimatedStoredWh\":%"PRIu32,b.power,b.soc,b.capacity,stored);
+                }else printf(",\"powerW\":null,\"socPercent\":null,\"fullCapacityWh\":null,\"estimatedStoredWh\":null");
+                putchar('}');
+            }
+            puts("}");
             rc=ok&&persisted&&(!pub||published)?0:1;
         }
         fflush(stdout);
