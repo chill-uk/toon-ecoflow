@@ -33,4 +33,5 @@ jobs:
           git remote set-url origin "$url"
           echo "Checked out $(git rev-parse HEAD) ($(git rev-parse --show-object-format))"
       - run: make test
+      - run: node tests/test_telemetry.js
       - run: make clean && make test CFLAGS="-O1 -g -Wall -Wextra -Werror -std=c99 -fsanitize=undefined"

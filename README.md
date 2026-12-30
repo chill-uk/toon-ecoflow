@@ -1,6 +1,6 @@
 # toon-ecoflow
 
-Experimental standalone, read-only EcoFlow STREAM Modbus TCP telemetry for rooted Toon thermostats. Not yet a production integration. No Python, netcat, cloud API, MQTT or external runtime dependencies on Toon. The current development milestone is a Linux C CLI, not an installed Toon app.
+Experimental standalone, read-only EcoFlow STREAM Modbus TCP telemetry for rooted Toon thermostats. Not yet a production integration. No Python, netcat, cloud API, MQTT or external runtime dependencies on Toon. The native CLI has been tested on rooted Toon 1; an experimental read-only QML app is now included but not yet verified on the device.
 
 ## Why native?
 
@@ -51,6 +51,27 @@ Source: [EcoFlow official HA register schema, pinned revision](https://github.co
 
 Battery reads use the same validated FC03 transport and add five requests including a topology/group recheck. Battery fields are null on incomplete, invalid, inconsistent or failed readings. Battery errors do not prevent an otherwise accepted solar sample from updating its counter or being published to the isolated test devices. Exit status still reflects the solar path; inspect the nested battery status separately. With the default two-second gap, optional battery polling adds at least ten seconds per cycle. No Modbus writes are used.
 
+## Experimental touchscreen app
+
+The app under `app/ecoFlow/` is a Toon 1/2 QtQuick 2.1-compatible design candidate, using the existing Toon app/widget APIs demonstrated by [Solar Panel](https://github.com/ToonSoftwareCollective/solarPanel). Device rendering and launcher registration have not yet been verified. No installation, reboot or configuration modification is performed by the build.
+
+Four home tiles open an overview: battery SOC, estimated stored energy, signed battery power, and instantaneous solar power. The app reads a single small RAM-backed file through Toon's existing FileIO module every ten seconds. It never contacts EcoFlow, writes to RRD, changes settings, or launches a background process. Zero is a valid measurement; malformed, disconnected, incomplete and stale readings display as unavailable. The UI considers snapshots older than 180 seconds stale, and battery timestamps are checked separately.
+
+```sh
+./toon-ecoflow --host MASTER_IPV4 --battery --interval 30 \
+  --snapshot /tmp/toon-ecoflow-live.json
+```
+
+The optional `--snapshot PATH` writes the same versioned JSON as stdout using a temporary file and atomic rename, with no fsync. Keep the path on RAM-backed /tmp; use a different file from any energy checkpoint. The app expects the exact path above. A failed solar read overwrites the snapshot with an explicit error; a failed battery read produces null battery metrics. If the driver stops the last sample expires after 180 seconds. This is live telemetry, not a history database. Do not run two snapshot publishers against the same path.
+
+To test the data contract locally:
+```sh
+make test
+node tests/test_telemetry.js
+```
+
+Before copying the app into the active QML directory, verify the Toon firmware's actual launcher discovery/install procedure and available RAM. Stage the app directory separately; do not overwrite existing apps or modify the stock QML launcher. The initial prototype uses no additional icons, graph libraries, database schema, or battery-control API. The power sign convention and Qt runtime behavior still need device tests.
+
 ## Optional checkpoint and experimental publication
 
 ```sh
@@ -97,7 +118,7 @@ This is a proposed test configuration, not an installer. Stage and review a diff
 - Toon 1 target: ARMv5TE soft-float, glibc 2.21, kernel 2.6.36.
 - Toon 2 target: ARMv7, ABI must be verified separately.
 - No ARM binary released yet. A modern arm-linux-gnueabi build alone is insufficient: use an old-kernel-compatible toolchain/sysroot, verify ELF interpreter, architecture, glibc symbol versions and minimum kernel, then smoke-test on device. See [FreeToon's toolchain notes](https://github.com/Ierlandfan/freetoon-lvgl/blob/main/scripts/setup-toolchains.sh) for context.
-- Next: verified ARM build, controlled on-device preview, persistent BoxTalk reconnect tests, power and battery register verification, native solar logger migration, QML tiles and rollback-aware installer.
+- Next: verify UI snapshot and launcher registration on-device, verify battery power direction and daytime energy rollover, then plan native production solar migration and rollback-aware installation.
 
 BoxTalk protocol reference: [FreeToon P1Bridge](https://github.com/Ierlandfan/freetoon-lvgl/blob/main/p1bridge/p1bridge.c) (MIT, copyright 2026 Ierlandfan) and independent on-device testing. This implementation uses only unique experimental UUIDs and the demonstrated NUL-framed discovery/notification protocol; it never invokes SetRrdDeviceUuid.
 

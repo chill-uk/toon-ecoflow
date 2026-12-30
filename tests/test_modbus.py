@@ -90,6 +90,7 @@ class Test(unittest.TestCase):
     def test_battery_sample(self):
         p,d=self.run_driver("--battery")
         self.assertEqual(p.returncode,0,p.stderr)
+        self.assertGreater(d["battery"].pop("sampledAt"),0)
         self.assertEqual(d["battery"],dict(status="ok",powerW=8,socPercent=25,
                                            fullCapacityWh=16528,estimatedStoredWh=4132))
         self.assertEqual([x[1] for x in self.server.requests],
@@ -127,6 +128,26 @@ class Test(unittest.TestCase):
         self.assertNotEqual(p.returncode,0)
         self.assertEqual(d["battery"]["status"],"incomplete")
         self.assertEqual(len(self.server.requests),6)
+    def test_ram_snapshot(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            snap=Path(tmp)/"live.json"
+            p,d=self.run_driver("--battery","--snapshot",str(snap))
+            self.assertEqual(p.returncode,0,p.stderr)
+            self.assertEqual(d,json.loads(snap.read_text()))
+            self.assertEqual(d["schemaVersion"],1)
+            self.assertGreater(d["sampledAt"],0)
+            self.assertEqual(snap.stat().st_mode & 0o777,0o644)
+            self.assertEqual(list(Path(tmp).iterdir()),[snap])
+            self.server.exception=True
+            p,d=self.run_driver("--battery","--snapshot",str(snap))
+            self.assertNotEqual(p.returncode,0)
+            self.assertEqual(d,json.loads(snap.read_text()))
+            self.assertEqual(d["result"],"error")
+            self.assertNotIn("battery",d)
+    def test_snapshot_rejects_non_tmp_path(self):
+        p,d=self.run_driver("--snapshot","/etc/toon-ecoflow-live.json")
+        self.assertEqual(p.returncode,2)
+        self.assertEqual(self.server.requests,[])
     def test_persistence(self):
         with tempfile.TemporaryDirectory() as tmp:
             state=str(Path(tmp)/"checkpoint")

@@ -238,6 +238,21 @@ static int save(const char *path,const struct counter *c) {
     fd=open(dir,O_RDONLY);if(fd<0)return -1;
     int result=fsync(fd);close(fd);return result;
 }
+/* Atomically replace the small UI snapshot. No fsync: this file is transient
+ * and must be placed on RAM-backed /tmp, not used as a durable counter. */
+static int snapshot_write(const char *path,const char *json) {
+    char tmp[1024];
+    if(strlen(path)>900)return -1;
+    snprintf(tmp,sizeof tmp,"%s.tmp.XXXXXX",path);
+    int fd=mkstemp(tmp);
+    if(fd<0)return -1;
+    FILE *f=fdopen(fd,"w");
+    if(!f){close(fd);unlink(tmp);return -1;}
+    int ok=!fchmod(fd,0644)&&fputs(json,f)>=0&&fputc('\n',f)!=EOF;
+    if(fclose(f))ok=0;
+    if(!ok||rename(tmp,path)){unlink(tmp);return -1;}
+    return 0;
+}
 static int frame(int fd,const char *xml){return transfer(fd,(void*)xml,strlen(xml)+1,1,mono()+TIMEOUT);}
 static int bxt_publish(int *fd,int64_t total,double power) {
     if(!isfinite(power)||power<0||power>100000)return -1;
@@ -268,9 +283,9 @@ static int number(const char *s,unsigned lo,unsigned hi,unsigned *out){
     if(errno||!*s||*end||n<lo||n>hi)return -1;
     *out=(unsigned)n;return 0;
 }
-static void usage(void){fprintf(stderr,"Usage: toon-ecoflow --host IPv4 [--port 502] [--unit 1] [--interval 30] [--request-gap-ms 2000] [--verbose] [--battery] [--once] [--state PATH [--init]] [--publish-test]\n");}
+static void usage(void){fprintf(stderr,"Usage: toon-ecoflow --host IPv4 [--port 502] [--unit 1] [--interval 30] [--request-gap-ms 2000] [--verbose] [--battery] [--snapshot PATH] [--once] [--state PATH [--init]] [--publish-test]\n");}
 int main(int argc,char **argv){
-    const char *ip=NULL,*path=NULL;unsigned port=502,unit=1,interval=30;int once=0,init=0,pub=0,battery=0,lock=-1,fd=-1,rc=0;
+    const char *ip=NULL,*path=NULL,*snapshot=NULL;unsigned port=502,unit=1,interval=30;int once=0,init=0,pub=0,battery=0,lock=-1,fd=-1,rc=0;
     for(int i=1;i<argc;i++){
         const char *a=argv[i];
         if(!strcmp(a,"--once"))once=1;
@@ -280,6 +295,7 @@ int main(int argc,char **argv){
         else if(!strcmp(a,"--publish-test"))pub=1;
         else if(i+1<argc&&!strcmp(a,"--host"))ip=argv[++i];
         else if(i+1<argc&&!strcmp(a,"--state"))path=argv[++i];
+        else if(i+1<argc&&!strcmp(a,"--snapshot"))snapshot=argv[++i];
         else if(i+1<argc&&!strcmp(a,"--port")){if(number(argv[++i],1,65535,&port))goto bad;}
         else if(i+1<argc&&!strcmp(a,"--unit")){if(number(argv[++i],1,247,&unit))goto bad;}
         else if(i+1<argc&&!strcmp(a,"--request-gap-ms")){if(number(argv[++i],0,10000,&request_gap_ms))goto bad;}
@@ -288,6 +304,9 @@ int main(int argc,char **argv){
     }
     struct in_addr addr;
     if(!ip||inet_pton(AF_INET,ip,&addr)!=1||((init||pub)&&!path))goto bad;
+    if(snapshot&&(strncmp(snapshot,"/tmp/",5)||strlen(snapshot)>900||
+       strstr(snapshot,"/../")||!snapshot[5]||snapshot[strlen(snapshot)-1]=='/'||
+       (path&&!strcmp(snapshot,path))))goto bad;
     struct counter c={0},durable={0};int64_t checkpoint=0;
     if(path){
         char l[1024];if(strlen(path)>900)goto bad;
@@ -299,11 +318,11 @@ int main(int argc,char **argv){
     }
     signal(SIGINT,handle_signal);signal(SIGTERM,handle_signal);signal(SIGPIPE,SIG_IGN);
     do{
-        struct sample s={0};
+        struct sample s={0};char json[1024];
         int read_result=sample_read(ip,port,unit,&s);
         int64_t now=(int64_t)time(NULL);
         if(read_result||now<=0){
-            c.pending=0;puts("{\"result\":\"error\",\"status\":\"read-failed\"}");rc=1;
+            c.pending=0;snprintf(json,sizeof json,"{\"schemaVersion\":1,\"sampledAt\":%"PRId64",\"result\":\"error\",\"status\":\"read-failed\"}",now);rc=1;
         }else{
             const char *status=advance(&c,&s,now);
             int ok=accepted(status);int persisted=1;
@@ -314,21 +333,21 @@ int main(int argc,char **argv){
             }
             int published=pub&&ok&&persisted&&durable.group&& !bxt_publish(&fd,durable.total,s.power);
             struct battery b={0.0,0,0};const char *bs=NULL;
+            char battery_json[320]="";
             if(battery)bs=battery_read(ip,port,unit,&s,&b);
-            printf("{\"result\":\"ok\",\"groupId\":%"PRIu32",\"deviceCount\":%u,\"onlineCount\":%u,\"pvPowerW\":%.3f,\"rawSolarWh\":%"PRId64",\"adjustedSolarWh\":%"PRId64",\"status\":\"%s\",\"resetCount\":%u,\"publishedTest\":%s",
-                s.group,s.devices,s.online,s.power,s.raw,c.total,status,c.resets,published?"true":"false");
             if(bs){
-                printf(",\"battery\":{\"status\":\"%s\"",bs);
+                int64_t battery_time=(int64_t)time(NULL);
                 if(!strcmp(bs,"ok")){
                     uint32_t stored=(uint32_t)(((uint64_t)b.capacity*b.soc+50)/100);
-                    printf(",\"powerW\":%.3f,\"socPercent\":%u,\"fullCapacityWh\":%"PRIu32",\"estimatedStoredWh\":%"PRIu32,b.power,b.soc,b.capacity,stored);
-                }else printf(",\"powerW\":null,\"socPercent\":null,\"fullCapacityWh\":null,\"estimatedStoredWh\":null");
-                putchar('}');
+                    snprintf(battery_json,sizeof battery_json,",\"battery\":{\"status\":\"ok\",\"sampledAt\":%"PRId64",\"powerW\":%.3f,\"socPercent\":%u,\"fullCapacityWh\":%"PRIu32",\"estimatedStoredWh\":%"PRIu32"}",battery_time,b.power,b.soc,b.capacity,stored);
+                }else snprintf(battery_json,sizeof battery_json,",\"battery\":{\"status\":\"%s\",\"sampledAt\":%"PRId64",\"powerW\":null,\"socPercent\":null,\"fullCapacityWh\":null,\"estimatedStoredWh\":null}",bs,battery_time);
             }
-            puts("}");
+            snprintf(json,sizeof json,"{\"schemaVersion\":1,\"sampledAt\":%"PRId64",\"result\":\"ok\",\"groupId\":%"PRIu32",\"deviceCount\":%u,\"onlineCount\":%u,\"pvPowerW\":%.3f,\"rawSolarWh\":%"PRId64",\"adjustedSolarWh\":%"PRId64",\"status\":\"%s\",\"resetCount\":%u,\"publishedTest\":%s%s}",
+                now,s.group,s.devices,s.online,s.power,s.raw,c.total,status,c.resets,published?"true":"false",battery_json);
             rc=ok&&persisted&&(!pub||published)?0:1;
         }
-        fflush(stdout);
+        puts(json);fflush(stdout);
+        if(snapshot&&snapshot_write(snapshot,json)){fprintf(stderr,"snapshot write failed\n");rc=1;}
         if(once||stop)break;
         for(unsigned t=0;t<interval&&!stop;t++)sleep(1);
     }while(!stop);
