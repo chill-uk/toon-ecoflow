@@ -22,12 +22,15 @@ class Fixture(socketserver.BaseRequestHandler):
         self.server.request_times.append(time.monotonic())
         assert (protocol, length, unit, fc) == (0, 6, 1, 3)
         values = {0xAC41: struct.pack(">HHH", 5, 1, self.server.online),
-                  0xAC45: struct.pack(">I", 1439240194),
+                  0xAC45: struct.pack(">I", 1439240194 + int(self.server.change_group and len(self.server.requests)>6)),
                   0x9E4B: struct.pack(">f", 128.0),
-                  0xA511: struct.pack(">f", self.server.kwh)}
+                  0xA511: struct.pack(">f", self.server.kwh),
+                  0x9E4D: struct.pack(">f", self.server.battery_power),
+                  0x9E4F: struct.pack(">H", self.server.soc),
+                  0x9E68: struct.pack(">I", self.server.capacity)}
         data = values[register]
         assert len(data) == 2*count
-        if self.server.exception:
+        if self.server.exception or register==self.server.failed_register:
             self.request.sendall(struct.pack(">HHHBBB", tx, 0, 3, 1, 0x83, 2))
             return
         if self.server.invalid or (self.server.fail_first and len(self.server.requests)==1):
@@ -42,6 +45,8 @@ class Test(unittest.TestCase):
         self.server.requests=[]; self.server.request_times=[]
         self.server.online=5;self.server.kwh=3.781;self.server.invalid=False
         self.server.exception=False;self.server.fail_first=False
+        self.server.failed_register=None;self.server.change_group=False
+        self.server.battery_power=8;self.server.soc=25;self.server.capacity=16528
         self.thread = threading.Thread(target=self.server.serve_forever,daemon=True)
         self.thread.start()
     def tearDown(self):
@@ -55,7 +60,7 @@ class Test(unittest.TestCase):
         p,d=self.run_driver()
         self.assertEqual(p.returncode,0)
         self.assertEqual((d["rawSolarWh"],d["pvPowerW"],d["adjustedSolarWh"]),(3781,128,0))
-        self.assertFalse(d["publishedTest"])
+        self.assertFalse(d["publishedTest"]);self.assertNotIn("battery",d)
         self.assertEqual([x[1] for x in self.server.requests],[0xAC41,0xAC45,0x9E4B,0xA511,0xAC41,0xAC45])
     def test_stale_transaction(self):
         self.server.invalid=True
@@ -82,6 +87,46 @@ class Test(unittest.TestCase):
         self.server.online=4
         p,d=self.run_driver()
         self.assertNotEqual(p.returncode,0);self.assertEqual(d["status"],"incomplete")
+    def test_battery_sample(self):
+        p,d=self.run_driver("--battery")
+        self.assertEqual(p.returncode,0,p.stderr)
+        self.assertEqual(d["battery"],dict(status="ok",powerW=8,socPercent=25,
+                                           fullCapacityWh=16528,estimatedStoredWh=4132))
+        self.assertEqual([x[1] for x in self.server.requests],
+                         [0xAC41,0xAC45,0x9E4B,0xA511,0xAC41,0xAC45,
+                          0x9E4D,0x9E4F,0x9E68,0xAC41,0xAC45])
+    def test_battery_negative_zero_soc(self):
+        self.server.battery_power=-400;self.server.soc=0
+        p,d=self.run_driver("--battery")
+        self.assertEqual(p.returncode,0)
+        self.assertEqual(d["battery"]["powerW"],-400)
+        self.assertEqual(d["battery"]["estimatedStoredWh"],0)
+    def test_battery_invalid(self):
+        self.server.soc=101
+        p,d=self.run_driver("--battery")
+        self.assertEqual(p.returncode,0)
+        self.assertEqual(d["battery"]["status"],"invalid")
+        self.assertIsNone(d["battery"]["socPercent"])
+    def test_battery_failure_keeps_solar(self):
+        self.server.failed_register=0x9E68
+        p,d=self.run_driver("--battery")
+        self.assertEqual(p.returncode,0)
+        self.assertEqual(d["status"],"baseline")
+        self.assertEqual(d["pvPowerW"],128)
+        self.assertEqual(d["battery"]["status"],"read-failed")
+        self.assertIsNone(d["battery"]["powerW"])
+    def test_battery_topology_change(self):
+        self.server.change_group=True
+        p,d=self.run_driver("--battery")
+        self.assertEqual(p.returncode,0)
+        self.assertEqual(d["battery"]["status"],"topology-changed")
+        self.assertIsNone(d["battery"]["fullCapacityWh"])
+    def test_battery_incomplete(self):
+        self.server.online=4
+        p,d=self.run_driver("--battery")
+        self.assertNotEqual(p.returncode,0)
+        self.assertEqual(d["battery"]["status"],"incomplete")
+        self.assertEqual(len(self.server.requests),6)
     def test_persistence(self):
         with tempfile.TemporaryDirectory() as tmp:
             state=str(Path(tmp)/"checkpoint")
