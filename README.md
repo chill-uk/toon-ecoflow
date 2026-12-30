@@ -42,7 +42,36 @@ References: [working Solar Panel plugin](https://github.com/chill-uk/solarpanel-
 
 Use a dedicated state path; never use the Solar Panel plugin's existing files. Missing/corrupt state fails closed unless explicitly initialized. Checkpoint at baseline, confirmed reset, then at most once per five minutes of changed generation. Stable counter changes can be recovered from the raw EcoFlow counter across restarts. A reset during downtime or a crash before confirming a reset can require manual reconciliation and can lose unobserved energy; nothing silently guesses the missing generation. A low counter must be observed repeatedly with positive generation before confirmation; ambiguous drops are held. Pending reset evidence is RAM-only. A checkpoint uses atomic rename plus file and directory fsync; no writes to RRD files.
 
-The **developer-only** `--publish-test` flag requires a state file and publishes only the durable cumulative counter to the previously tested dedicated virtual device UUID ending e2. This is intentionally restricted to the scratch logger created manually during development. Do not use concurrently with another test publisher. The test archive already contains synthetic measurements; never use it for production statistics. It may show discontinuities when switching experiments. No existing P1 or solar logger binding is modified. Publication reports transport submission, not RRD acceptance. The five-minute durable checkpoint cadence intentionally delays experimental publication of advancing energy, to avoid a rollback after process restart. Live PV power is printed to stdout; not yet published on BoxTalk.
+The **developer-only** `--publish-test` flag requires a state file and publishes the durable cumulative counter to the previously tested dedicated virtual device UUID ending e2, plus instantaneous solar power to a separate experimental device UUID ending e4. This is intentionally restricted to the scratch logger created manually during development. Do not use concurrently with another test publisher. The test archive already contains synthetic measurements; never use it for production statistics. It may show discontinuities when switching experiments. No existing P1 or solar logger binding is modified. Publication reports transport submission, not RRD acceptance. The five-minute durable checkpoint cadence intentionally delays experimental publication of advancing energy, to avoid a rollback after process restart. Live PV power is also printed to stdout and sent as rounded watts on each accepted sample, without waiting for a changed energy checkpoint. Both publications are held if the group is incomplete or counter validation fails. A successful send does not prove that the hub or RRD accepted the notification.
+
+### Optional test power logger
+
+The native publisher announces a second isolated device `a671f811-92cf-4e31-bd05-80c3782a2eb4` (`ElectricityFlowMeter`). For a short development experiment only, a separate RRD logger can subscribe to it using the following XML fragment inserted before the existing closing `</Config>` of `config_hcb_rrd.xml`. Keep the old experimental quantity logger and all production loggers unchanged.
+
+```xml
+<rrdLogger>
+  <package>hcb_rrd</package>
+  <uuid>a671f811-92cf-4e31-bd05-80c3782a2eb5</uuid>
+  <name>ecoflow_test_power</name>
+  <internalAddress>ecoflow_test_power</internalAddress>
+  <visibility>0</visibility>
+  <deviceUuid>a671f811-92cf-4e31-bd05-80c3782a2eb4</deviceUuid>
+  <deviceVar>CurrentElectricityFlow</deviceVar>
+  <deviceSvc>ElectricityFlowMeter</deviceSvc>
+  <sampleType>double</sampleType>
+  <rra>
+    <binLength>60</binLength>
+    <bins>60</bins>
+    <futureBins>0</futureBins>
+    <consolidator>avg</consolidator>
+    <name>1minhour</name>
+    <minSamplesPerBin>1</minSamplesPerBin>
+    <saveInterval>1</saveInterval>
+  </rra>
+</rrdLogger>
+```
+
+This is a proposed test configuration, not an installer. Stage and review a diff before applying, preserve the original config and permissions, and stop the test publisher before reconfiguration. A one-minute archive is for temporary validation, not long-term storage. Do not bind these UUIDs to production loggers. Once the new logger is loaded by the firmware, query `getRrdData` with `loggerName=ecoflow_test_power&rra=1minhour`. Compare with the driver's stdout; zero at night is expected, but a daylight test is necessary to validate the magnitude. Stop using `--init` when restarting with an existing valid state file.
 
 ## Compatibility and status
 
