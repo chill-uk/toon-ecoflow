@@ -10,7 +10,7 @@ mkdir -p "$out"
 rm -f "$out/toon-ecoflow" "$out/SHA256SUMS" "$out/abi.txt"
 image='php@sha256:a089cca89fc945c4a3fcbf425484985e1f121b06473bb1ae1f1e3afa3671f346'
 docker pull --platform linux/arm/v5 "$image"
-docker run --rm --platform linux/arm/v5 --network none --read-only \
+# Legacy image config does not declare an ARM variant. Inspect it, then use the\n# pinned local image without a variant constraint. The compiler and ABI gate\n# below enforce ARMv5TE regardless of the emulated kernel's uname.\ntest "$(docker image inspect "$image" --format '{{.Os}}/{{.Architecture}}')" = linux/arm\ndocker run --rm --pull never --network none --read-only \
     --cap-drop ALL --security-opt no-new-privileges \
     --user "$(id -u):$(id -g)" --tmpfs /tmp:rw,exec,nosuid,size=64m \
     -v "$root:/src:ro" -v "$out:/out:rw" --entrypoint /bin/sh "$image" -ec '
