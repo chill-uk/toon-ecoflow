@@ -8,7 +8,7 @@ function fresh(timestamp, now) {
     return numberIn(timestamp, 1, now + 5) && now - timestamp <= staleSeconds
 }
 function empty(reason) {
-    return { status: reason, solarOk: false, batteryOk: false,
+    return { status: reason, solarOk: false, batteryOk: false, energyOk: false,
         topologyOk: false, online: "--", age: "--", solar: "--",
         soc: "--", stored: "--", capacity: "--", batteryPower: "--", level: 0 }
 }
@@ -32,18 +32,31 @@ function decode(text, now) {
     }
     var b = d.battery
     if (b && b.status === "ok" && fresh(b.sampledAt, now) &&
-        numberIn(b.socPercent, 0, 100) && numberIn(b.fullCapacityWh, 1, 10000000) &&
-        numberIn(b.estimatedStoredWh, 0, b.fullCapacityWh) &&
+        numberIn(b.socPercent, 0, 100) &&
         numberIn(b.powerW, -100000, 100000)) {
         m.batteryOk = true
         m.soc = String(Math.round(b.socPercent))
         m.level = b.socPercent / 100
-        m.stored = (b.estimatedStoredWh / 1000).toFixed(2)
-        m.capacity = (b.fullCapacityWh / 1000).toFixed(2)
+        if (numberIn(b.fullCapacityWh, 1, 10000000) &&
+            numberIn(b.estimatedStoredWh, 0, b.fullCapacityWh)) {
+            m.energyOk = true
+            m.stored = (b.estimatedStoredWh / 1000).toFixed(2)
+            m.capacity = (b.fullCapacityWh / 1000).toFixed(2)
+        }
         m.batteryPower = (b.powerW > 0 ? "+" : "") + Math.round(b.powerW)
     }
     if (!m.solarOk && !m.batteryOk) m.status = "Invalid data"
     else if (!m.batteryOk) m.status = "Battery unavailable"
     else if (!m.solarOk) m.status = "Solar unavailable"
     return m
+}
+
+function validIPv4(value) {
+    if (/[^0-9.]/.test(String(value))) return false
+    var parts = String(value).split(".")
+    if (parts.length !== 4) return false
+    for (var i = 0; i < 4; i++) {
+        if (!/^(0|[1-9][0-9]{0,2})$/.test(parts[i]) || Number(parts[i]) > 255) return false
+    }
+    return true
 }

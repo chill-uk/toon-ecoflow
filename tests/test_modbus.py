@@ -1,6 +1,7 @@
 """Local FC03 fixture; no real hardware or BoxTalk access."""
 import json
 import socketserver
+import select
 import struct
 import subprocess
 import tempfile
@@ -144,6 +145,50 @@ class Test(unittest.TestCase):
             self.assertEqual(d,json.loads(snap.read_text()))
             self.assertEqual(d["result"],"error")
             self.assertNotIn("battery",d)
+    def test_service_recovers_without_restart(self):
+        self.server.exception=True
+        p=subprocess.Popen(["./toon-ecoflow","--host","127.0.0.1","--port",
+                            str(self.server.server_address[1]),"--interval","5","--request-gap-ms","0"],
+                           stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
+        try:
+            self.assertTrue(select.select([p.stdout],[],[],10)[0])
+            self.assertEqual(json.loads(p.stdout.readline())["result"],"error")
+            self.server.exception=False
+            self.assertTrue(select.select([p.stdout],[],[],12)[0])
+            self.assertEqual(json.loads(p.stdout.readline())["result"],"ok")
+            self.assertIsNone(p.poll())
+        finally:
+            p.terminate()
+            p.communicate(timeout=10)
+
+    def test_settings_change_and_rejection(self):
+        for group, expected in [(1439240194,"saved"),(123,"different-group")]:
+            with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+                path=Path(tmp)
+                host=path/"host"; request=path/"request"; settings=path/"settings.json"
+                state=path/"state"; log=path/"log"
+                host.write_text("127.0.0.2\n")
+                request.write_text("127.0.0.1\n")
+                original=f"STREAM1 {group} 5 3781 14 {int(time.time())-30} 0\n"
+                state.write_text(original)
+                log.write_text("X"*18000)
+                p=subprocess.run(["./toon-ecoflow","--host-file",str(host),"--host-request",str(request),
+                    "--settings",str(settings),"--state",str(state),"--log",str(log),"--port",
+                    str(self.server.server_address[1]),"--once","--request-gap-ms","0"],
+                    capture_output=True,text=True,timeout=20)
+                result=json.loads(settings.read_text())
+                self.assertEqual(result["status"],expected)
+                self.assertEqual(host.read_text(),"127.0.0.1\n" if expected=="saved" else "127.0.0.2\n")
+                self.assertEqual(state.read_text(),original)
+                self.assertFalse(request.exists())
+                self.assertLess(log.stat().st_size,16384)
+                d=json.loads(p.stdout)
+                if expected=="saved":
+                    self.assertEqual(p.returncode,0)
+                    self.assertEqual(d["adjustedSolarWh"],14)
+                else:
+                    self.assertEqual(d["result"],"error")
+
     def test_snapshot_rejects_non_tmp_path(self):
         p,d=self.run_driver("--snapshot","/etc/toon-ecoflow-live.json")
         self.assertEqual(p.returncode,2)

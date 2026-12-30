@@ -27,10 +27,12 @@ case "${1:-}" in
         if running; then echo "EcoFlow already running (PID $pid)"; exit 0; fi
         test -x "$BIN"
         test -s "$BASE/counter.state" || { echo "Missing energy checkpoint; refusing to reset it." >&2; exit 1; }
-        read -r host < "$BASE/host"
+        test -s "$BASE/host"
         # No shell evaluation of configuration and no background log growth.
-        rm -f "$PIDFILE" "$SNAPSHOT"
-        "$BIN" --host "$host" --battery --interval 30 \
+        rm -f "$PIDFILE" "$SNAPSHOT" /tmp/toon-ecoflow-settings.json /tmp/toon-ecoflow-host.request
+        "$BIN" --host-file "$BASE/host" --battery --interval 30 --startup-delay 30 \
+            --host-request /tmp/toon-ecoflow-host.request --settings /tmp/toon-ecoflow-settings.json \
+            --log /tmp/toon-ecoflow-service.log \
             --state "$BASE/counter.state" --snapshot "$SNAPSHOT" \
             </dev/null >/dev/null 2>&1 &
         pid=$!
@@ -49,7 +51,7 @@ case "${1:-}" in
             done
             if running; then echo "EcoFlow is still stopping; retry later." >&2; exit 1; fi
         fi
-        rm -f "$PIDFILE" "$SNAPSHOT"
+        rm -f "$PIDFILE" "$SNAPSHOT" /tmp/toon-ecoflow-settings.json /tmp/toon-ecoflow-host.request
         echo "EcoFlow stopped"
         ;;
     restart|force-reload)

@@ -152,15 +152,18 @@ static double float32(const uint16_t *w) {
 struct sample {uint32_t group; unsigned devices,online; int64_t raw; double power;};
 static int sample_read(const char *ip,unsigned port,unsigned unit,struct sample *s) {
     uint16_t t[3],g[2],p[2],e[2],t2[3],g2[2];
-    if(read_regs(ip,port,unit,0xAC41,3,t)||t[1]!=1||!t[0]||t[2]>t[0]||
-       read_regs(ip,port,unit,0xAC45,2,g)||
+    if(read_regs(ip,port,unit,0xAC41,3,t))return -1;
+    if(t[1]!=1||!t[0]||t[2]>t[0]){
+        fprintf(stderr,"invalid topology: devices=%u master=%u online=%u\n",(unsigned)t[0],(unsigned)t[1],(unsigned)t[2]);return -1;
+    }
+    if(read_regs(ip,port,unit,0xAC45,2,g)||
        read_regs(ip,port,unit,0x9E4B,2,p)||read_regs(ip,port,unit,0xA511,2,e)||
        read_regs(ip,port,unit,0xAC41,3,t2)||read_regs(ip,port,unit,0xAC45,2,g2)) return -1;
-    if(memcmp(t,t2,sizeof t)||memcmp(g,g2,sizeof g)) return -1;
+    if(memcmp(t,t2,sizeof t)||memcmp(g,g2,sizeof g)){fprintf(stderr,"topology changed during sample\n");return -1;}
     double kwh=float32(e);s->power=float32(p);
     s->group=((uint32_t)g[0]<<16)|g[1];s->devices=t[0];s->online=t[2];
     if(!s->group||!isfinite(kwh)||kwh<0||kwh*1000>MAX_WH||
-       !isfinite(s->power)||s->power<0||s->power>100000) return -1;
+       !isfinite(s->power)||s->power<0||s->power>100000){fprintf(stderr,"invalid solar measurement\n");return -1;}
     s->raw=(int64_t)(kwh*1000+0.5);return 0;
 }
 /* Optional read-only battery snapshot. The solar sample's final topology
@@ -253,6 +256,68 @@ static int snapshot_write(const char *path,const char *json) {
     if(!ok||rename(tmp,path)){unlink(tmp);return -1;}
     return 0;
 }
+/* Configuration is data only. No shell evaluation and no direct UI flash writes.
+ * A proposed address is committed only after a complete sample of the same
+ * group and member count as the durable counter. */
+static int valid_ip(const char *ip) {
+    struct in_addr a;
+    return inet_pton(AF_INET,ip,&a)==1;
+}
+static int read_ip(const char *path,char ip[16]) {
+    int fd=open(path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
+    if(fd<0)return -1;
+    struct stat st;char buf[32];ssize_t n=-1;
+    if(!fstat(fd,&st)&&S_ISREG(st.st_mode))n=read(fd,buf,sizeof buf);
+    close(fd);
+    if(n<=0||n>16)return -1;
+    if(buf[n-1]=='\n')n--;
+    if(n<=0||n>15||memchr(buf,0,(size_t)n))return -1;
+    buf[n]=0;
+    if(!valid_ip(buf))return -1;
+    memcpy(ip,buf,(size_t)n+1);return 0;
+}
+static int save_ip(const char *path,const char *ip) {
+    char tmp[1024];if(strlen(path)>900)return -1;
+    snprintf(tmp,sizeof tmp,"%s.tmp.XXXXXX",path);
+    int fd=mkstemp(tmp);if(fd<0)return -1;
+    char data[20];int n=snprintf(data,sizeof data,"%s\n",ip);
+    int ok=n>0&&(size_t)n<sizeof data&&write(fd,data,(size_t)n)==n&&!fsync(fd);
+    if(close(fd))ok=0;
+    if(!ok||rename(tmp,path)){unlink(tmp);return -1;}
+    char dir[1024];strcpy(dir,path);char *slash=strrchr(dir,'/');
+    if(slash){if(slash==dir)slash[1]=0;else *slash=0;}else strcpy(dir,".");
+    fd=open(dir,O_RDONLY);
+    if(fd>=0){if(fsync(fd))fprintf(stderr,"host directory sync failed\n");close(fd);}
+    else fprintf(stderr,"host directory sync failed\n");
+    return 0;
+}
+static void settings_report(const char *path,const char *host,const char *requested,const char *status) {
+    if(!path)return;
+    char json[256];
+    snprintf(json,sizeof json,"{\"host\":\"%s\",\"requestedHost\":\"%s\",\"status\":\"%s\"}",host,requested,status);
+    if(snapshot_write(path,json))fprintf(stderr,"settings snapshot failed\n");
+}
+/* Require two consistent readings for initial capacity and material changes.
+ * SOC and signed power remain valid while capacity is being confirmed. */
+struct capacity_check {uint32_t confirmed,pending;};
+static int capacity_consistent(uint32_t a,uint32_t b){
+    uint32_t d=a>b?a-b:b-a;
+    return d<=100u||d<=a/20u;
+}
+static int capacity_accept(struct capacity_check *c,uint32_t v){
+    if(c->confirmed&&capacity_consistent(c->confirmed,v)){c->confirmed=v;c->pending=0;return 1;}
+    if(c->pending&&capacity_consistent(c->pending,v)){c->confirmed=v;c->pending=0;return 1;}
+    c->pending=v;return 0;
+}
+/* RAM-only stderr. Truncate between cycles, so the bound is 16 KiB plus
+ * at most one bounded diagnostic cycle; never write a flash logfile. */
+static void trim_log(void){
+    struct stat st;
+    if(!fstat(STDERR_FILENO,&st)&&S_ISREG(st.st_mode)&&st.st_size>=16384){
+        fflush(stderr);
+        if(!ftruncate(STDERR_FILENO,0))lseek(STDERR_FILENO,0,SEEK_SET);
+    }
+}
 static int frame(int fd,const char *xml){return transfer(fd,(void*)xml,strlen(xml)+1,1,mono()+TIMEOUT);}
 static int bxt_publish(int *fd,int64_t total,double power) {
     if(!isfinite(power)||power<0||power>100000)return -1;
@@ -283,9 +348,15 @@ static int number(const char *s,unsigned lo,unsigned hi,unsigned *out){
     if(errno||!*s||*end||n<lo||n>hi)return -1;
     *out=(unsigned)n;return 0;
 }
-static void usage(void){fprintf(stderr,"Usage: toon-ecoflow --host IPv4 [--port 502] [--unit 1] [--interval 30] [--request-gap-ms 2000] [--verbose] [--battery] [--snapshot PATH] [--once] [--state PATH [--init]] [--publish-test]\n");}
+static int ram_path(const char *p){
+    size_t n=strlen(p);
+    return n>5&&n<=900&&!strncmp(p,"/tmp/",5)&&!strstr(p,"/../")&&
+        !strstr(p,"/./")&&p[n-1]!='/'&&strcmp(p+n-3,"/..")&&strcmp(p+n-2,"/.");
+}
+static int same_path(const char *a,const char *b){return a&&b&&!strcmp(a,b);}
+static void usage(void){fprintf(stderr,"Usage: toon-ecoflow (--host IPv4 | --host-file PATH) [--port 502] [--unit 1] [--interval 30] [--request-gap-ms 2000] [--verbose] [--battery] [--snapshot PATH] [--once] [--state PATH [--init]] [--publish-test] [--host-file PATH --host-request PATH --settings PATH] [--log PATH] [--startup-delay SEC]\n");}
 int main(int argc,char **argv){
-    const char *ip=NULL,*path=NULL,*snapshot=NULL;unsigned port=502,unit=1,interval=30;int once=0,init=0,pub=0,battery=0,lock=-1,fd=-1,rc=0;
+    const char *ip=NULL,*path=NULL,*snapshot=NULL,*hostfile=NULL,*request=NULL,*settings=NULL,*log=NULL;unsigned port=502,unit=1,interval=30,delay=0;int once=0,init=0,pub=0,battery=0,lock=-1,fd=-1,rc=0;
     for(int i=1;i<argc;i++){
         const char *a=argv[i];
         if(!strcmp(a,"--once"))once=1;
@@ -294,6 +365,11 @@ int main(int argc,char **argv){
         else if(!strcmp(a,"--battery"))battery=1;
         else if(!strcmp(a,"--publish-test"))pub=1;
         else if(i+1<argc&&!strcmp(a,"--host"))ip=argv[++i];
+        else if(i+1<argc&&!strcmp(a,"--host-file"))hostfile=argv[++i];
+        else if(i+1<argc&&!strcmp(a,"--host-request"))request=argv[++i];
+        else if(i+1<argc&&!strcmp(a,"--settings"))settings=argv[++i];
+        else if(i+1<argc&&!strcmp(a,"--log"))log=argv[++i];
+        else if(i+1<argc&&!strcmp(a,"--startup-delay")){if(number(argv[++i],0,300,&delay))goto bad;}
         else if(i+1<argc&&!strcmp(a,"--state"))path=argv[++i];
         else if(i+1<argc&&!strcmp(a,"--snapshot"))snapshot=argv[++i];
         else if(i+1<argc&&!strcmp(a,"--port")){if(number(argv[++i],1,65535,&port))goto bad;}
@@ -302,11 +378,19 @@ int main(int argc,char **argv){
         else if(i+1<argc&&!strcmp(a,"--interval")){if(number(argv[++i],5,3600,&interval))goto bad;}
         else goto bad;
     }
-    struct in_addr addr;
-    if(!ip||inet_pton(AF_INET,ip,&addr)!=1||((init||pub)&&!path))goto bad;
-    if(snapshot&&(strncmp(snapshot,"/tmp/",5)||strlen(snapshot)>900||
-       strstr(snapshot,"/../")||!snapshot[5]||snapshot[strlen(snapshot)-1]=='/'||
-       (path&&!strcmp(snapshot,path))))goto bad;
+    char configured[16]="",candidate[16]="";
+    if(hostfile){
+        if(ip||!path||init||read_ip(hostfile,configured))goto bad;
+        ip=configured;
+    }
+    if(!ip||!valid_ip(ip)||((init||pub)&&!path)||
+       ((request||settings)&&(!hostfile||!request||!settings))||
+       (request&&(!ram_path(request)||!ram_path(settings)))||
+       (log&&!ram_path(log))||(snapshot&&!ram_path(snapshot)))goto bad;
+    const char *files[]={hostfile,request,settings,log,snapshot,path};
+    for(unsigned a=0;a<sizeof files/sizeof files[0];a++)
+        for(unsigned b=a+1;b<sizeof files/sizeof files[0];b++)
+            if(same_path(files[a],files[b]))goto bad;
     struct counter c={0},durable={0};int64_t checkpoint=0;
     if(path){
         char l[1024];if(strlen(path)>900)goto bad;
@@ -317,12 +401,48 @@ int main(int argc,char **argv){
         durable=c;checkpoint=mono();
     }
     signal(SIGINT,handle_signal);signal(SIGTERM,handle_signal);signal(SIGPIPE,SIG_IGN);
+    if(log){
+        int lfd=open(log,O_WRONLY|O_CREAT|O_APPEND|O_NOFOLLOW,0600);
+        if(lfd<0||dup2(lfd,STDERR_FILENO)<0){if(lfd>=0)close(lfd);return 2;}
+        if(lfd!=STDERR_FILENO)close(lfd);
+        trim_log();
+        fprintf(stderr,"service started; host=%s, startup delay=%u seconds\n",ip,delay);
+    }
+    struct capacity_check capcheck={0,0};
+    settings_report(settings,ip,"","ready");
+    for(unsigned t=0;t<delay&&!stop;t++)sleep(1);
+    if(stop)return 0;
     do{
+        if(log)trim_log();
+        int changing=0;
+        if(request&&access(request,F_OK)==0){
+            int valid=read_ip(request,candidate)==0;
+            unlink(request);
+            if(!valid)settings_report(settings,ip,"","invalid-address");
+            else if(!strcmp(candidate,ip))settings_report(settings,ip,candidate,"saved");
+            else {changing=1;settings_report(settings,ip,candidate,"checking");}
+        }
         struct sample s={0};char json[1024];
-        int read_result=sample_read(ip,port,unit,&s);
+        int read_result=sample_read(changing?candidate:ip,port,unit,&s);
+        if(changing){
+            const char *change_status="unreachable";
+            if(!read_result){
+                if(s.group!=c.group||s.devices!=c.devices)change_status="different-group";
+                else if(s.online!=s.devices)change_status="incomplete";
+                else if(save_ip(hostfile,candidate))change_status="save-failed";
+                else{
+                    memcpy(configured,candidate,strlen(candidate)+1);
+                    capcheck.pending=0;capcheck.confirmed=0;
+                    change_status="saved";
+                }
+            }
+            settings_report(settings,ip,candidate,change_status);
+            fprintf(stderr,"host change %s: %s\n",candidate,change_status);
+            if(strcmp(change_status,"saved"))read_result=-1;
+        }
         int64_t now=(int64_t)time(NULL);
         if(read_result||now<=0){
-            c.pending=0;snprintf(json,sizeof json,"{\"schemaVersion\":1,\"sampledAt\":%"PRId64",\"result\":\"error\",\"status\":\"read-failed\"}",now);rc=1;
+            c.pending=0;capcheck.pending=0;snprintf(json,sizeof json,"{\"schemaVersion\":1,\"sampledAt\":%"PRId64",\"result\":\"error\",\"status\":\"read-failed\"}",now);rc=1;
         }else{
             const char *status=advance(&c,&s,now);
             int ok=accepted(status);int persisted=1;
@@ -338,14 +458,20 @@ int main(int argc,char **argv){
             if(bs){
                 int64_t battery_time=(int64_t)time(NULL);
                 if(!strcmp(bs,"ok")){
+                    int confirmed=once||capacity_accept(&capcheck,b.capacity);
                     uint32_t stored=(uint32_t)(((uint64_t)b.capacity*b.soc+50)/100);
-                    snprintf(battery_json,sizeof battery_json,",\"battery\":{\"status\":\"ok\",\"sampledAt\":%"PRId64",\"powerW\":%.3f,\"socPercent\":%u,\"fullCapacityWh\":%"PRIu32",\"estimatedStoredWh\":%"PRIu32"}",battery_time,b.power,b.soc,b.capacity,stored);
-                }else snprintf(battery_json,sizeof battery_json,",\"battery\":{\"status\":\"%s\",\"sampledAt\":%"PRId64",\"powerW\":null,\"socPercent\":null,\"fullCapacityWh\":null,\"estimatedStoredWh\":null}",bs,battery_time);
+                    if(confirmed) snprintf(battery_json,sizeof battery_json,",\"battery\":{\"status\":\"ok\",\"sampledAt\":%"PRId64",\"powerW\":%.3f,\"socPercent\":%u,\"fullCapacityWh\":%"PRIu32",\"estimatedStoredWh\":%"PRIu32"}",battery_time,b.power,b.soc,b.capacity,stored);
+                    else{
+                        fprintf(stderr,"capacity awaiting confirmation: %"PRIu32" Wh\n",b.capacity);
+                        snprintf(battery_json,sizeof battery_json,",\"battery\":{\"status\":\"ok\",\"sampledAt\":%"PRId64",\"powerW\":%.3f,\"socPercent\":%u,\"fullCapacityWh\":null,\"estimatedStoredWh\":null,\"capacityStatus\":\"unconfirmed\"}",battery_time,b.power,b.soc);
+                    }
+                }else {capcheck.pending=0;snprintf(battery_json,sizeof battery_json,",\"battery\":{\"status\":\"%s\",\"sampledAt\":%"PRId64",\"powerW\":null,\"socPercent\":null,\"fullCapacityWh\":null,\"estimatedStoredWh\":null}",bs,battery_time);}
             }
             snprintf(json,sizeof json,"{\"schemaVersion\":1,\"sampledAt\":%"PRId64",\"result\":\"ok\",\"groupId\":%"PRIu32",\"deviceCount\":%u,\"onlineCount\":%u,\"pvPowerW\":%.3f,\"rawSolarWh\":%"PRId64",\"adjustedSolarWh\":%"PRId64",\"status\":\"%s\",\"resetCount\":%u,\"publishedTest\":%s%s}",
                 now,s.group,s.devices,s.online,s.power,s.raw,c.total,status,c.resets,published?"true":"false",battery_json);
             rc=ok&&persisted&&(!pub||published)?0:1;
         }
+        if(log)fprintf(stderr,"%s\n",json);
         puts(json);fflush(stdout);
         if(snapshot&&snapshot_write(snapshot,json)){fprintf(stderr,"snapshot write failed\n");rc=1;}
         if(once||stop)break;

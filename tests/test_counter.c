@@ -3,6 +3,14 @@
 #undef main
 #include <assert.h>
 int main(void){
+    struct capacity_check cap={0,0};
+    assert(!capacity_accept(&cap,16528));
+    assert(capacity_accept(&cap,16528));
+    assert(!capacity_accept(&cap,8848));
+    assert(capacity_accept(&cap,16528));
+    assert(!capacity_accept(&cap,8848));
+    assert(capacity_accept(&cap,8848));
+    assert(cap.confirmed==8848);
     struct counter c={0};
     struct sample s={.group=123,.devices=5,.online=4,.raw=3781,.power=0};
     assert(!strcmp(advance(&c,&s,100),"incomplete")&&!c.group);

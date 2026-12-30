@@ -27,8 +27,7 @@ The installer verifies checksums, refuses a running development driver or
 conflicting app, adopts an identical existing QML installation, installs the
 native binary and checkpoint in `/mnt/data/tsc/toon-ecoflow/`, and registers
 `/etc/init.d/toon-ecoflow` for SysV runlevel 5 (S95). It starts the driver
-immediately. A first-time QML installation needs a normal reboot to register
-tiles; an existing matching app does not. No stock firmware apps, P1 counters,
+with a 30-second startup delay before polling. A first-time QML installation or UI upgrade needs a normal reboot to load the QML; an existing matching app does not. No stock firmware apps, P1 counters,
 RRD configurations or Solar Panel files are modified.
 
 ```sh
@@ -43,7 +42,7 @@ every five minutes of changed generation, plus baseline/reset). UI samples
 and PID file are in RAM. The service retries failed reads in its polling loop;
 it starts at boot but does not automatically respawn after an unexpected
 process exit. It leaves experimental BoxTalk publishing off, and does not
-write unbounded log files. For diagnostics, stop the service before running
+write unbounded log files. It keeps a RAM-only diagnostic log at /tmp/toon-ecoflow-service.log, trimmed at 16 KiB between polling cycles. For diagnostics, stop the service before running
 the executable manually with `--verbose` and the installed checkpoint.
 To disable boot startup without deleting data:
 
@@ -52,9 +51,46 @@ To disable boot startup without deleting data:
 update-rc.d -f toon-ecoflow remove
 ```
 
-The installer and boot behavior require on-device validation; this remains a
+The 0.1.0 installer and automatic boot launch were verified on Toon 1; the 0.2.0 upgrade and settings screen require on-device validation. This remains a
 development package, not a ToonStore release. Existing Solar Panel integration
 may coexist, but avoid running duplicate native snapshot publishers.
+
+### Upgrade from 0.1.0 to 0.2.0
+
+Stop the installed service, copy and extract the rebuilt package, and run
+the installer with the currently configured host and the explicit upgrade flag:
+
+```sh
+/etc/init.d/toon-ecoflow stop
+sh install.sh --host MASTER_IPV4 --upgrade
+```
+
+Do not pass --state-from on upgrades. The old QML directory remains installed
+but inactive, and the old driver, init script, host and checkpoint are backed
+up in /mnt/data/tsc/toon-ecoflow/backup-0.1.0/. The live persistent checkpoint
+is retained, not restored from the backup. Reboot after installation to load
+the new QML. Only the known 0.1.0 service script can be replaced automatically.
+
+Tap Settings in the EcoFlow overview to enter a new IPv4 address using a
+numeric keypad. The UI writes a request in RAM. The driver validates FC03
+responses, master flag, group ID, member count, and all members online
+before atomically saving the new address. A failed or different-group
+request retains the old address and resumes old-host polling next cycle.
+No Modbus writes or shell execution from the UI; the existing counter remains
+bound to the original group. Changing to a different group requires manual
+counter reconciliation. The status/confirmation can take a polling interval
+plus Modbus retries.
+
+The service requires two consistent initial or materially changed battery
+capacity readings (within 100 Wh or 5%) before exposing the stored-energy
+estimate. SOC and signed power still update while capacity is unconfirmed.
+A persistent but incorrect EcoFlow reading may still pass this heuristic.
+The diagnostic --once mode shows the raw valid reading without this filter.
+
+```sh
+tail -n 25 /tmp/toon-ecoflow-service.log
+cat /tmp/toon-ecoflow-settings.json
+```
 
 ## Why native?
 
@@ -109,7 +145,7 @@ Battery reads use the same validated FC03 transport and add five requests includ
 
 The app under `app/ecoFlow/` is a Toon 1/2 QtQuick 2.1-compatible design candidate, using the existing Toon app/widget APIs demonstrated by [Solar Panel](https://github.com/ToonSoftwareCollective/solarPanel). Device rendering and launcher registration were verified on rooted Toon 1 with firmware 6.1.8. No installation, reboot or configuration modification is performed by the build.
 
-Four home tiles open an overview: battery SOC, estimated stored energy, signed battery power, and instantaneous solar power. The app reads a single small RAM-backed file through Toon's existing FileIO module every ten seconds. It never contacts EcoFlow, writes to RRD, changes settings, or launches a background process. Zero is a valid measurement; malformed, disconnected, incomplete and stale readings display as unavailable. The UI considers snapshots older than 180 seconds stale, and battery timestamps are checked separately.
+Four home tiles open an overview: battery SOC, estimated stored energy, signed battery power, and instantaneous solar power. The app reads a small RAM-backed file through Toon's existing FileIO module every ten seconds. It never contacts EcoFlow, writes to RRD, or launches a background process; the settings screen submits a validated address request in RAM for the driver. Zero is a valid measurement; malformed, disconnected, incomplete and stale readings display as unavailable. The UI considers snapshots older than 180 seconds stale, and battery timestamps are checked separately.
 
 ```sh
 ./toon-ecoflow --host MASTER_IPV4 --battery --interval 30 \

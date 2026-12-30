@@ -7,12 +7,13 @@ here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 BASE=/mnt/data/tsc/toon-ecoflow
 APPS=/qmf/qml/apps
 INIT=/etc/init.d/toon-ecoflow
-host= state_from=
+host= state_from= upgrade=no oldtarget=
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --host) [ "$#" -ge 2 ] || die "Missing host"; host=$2; shift 2;;
+        --upgrade) upgrade=yes; shift;;
         --state-from) [ "$#" -ge 2 ] || die "Missing state path"; state_from=$2; shift 2;;
-        *) die "Usage: sh install.sh --host IPv4 [--state-from PATH]";;
+        *) die "Usage: sh install.sh --host IPv4 [--state-from PATH] [--upgrade]";;
     esac
 done
 [ "$(id -u)" = 0 ] || die "Run as root on Toon."
@@ -28,7 +29,12 @@ target="$APPS/ecoFlow-$version"
 link="$APPS/ecoFlow"
 # Refuse to overwrite any other app/version or a modified QML installation.
 if [ -e "$link" ] || [ -L "$link" ]; then
-    [ -L "$link" ] && [ "$(readlink "$link")" = "$target" ] || die "Existing EcoFlow app points elsewhere."
+    [ -L "$link" ] || die "Existing EcoFlow app is not a symlink."
+    oldtarget=$(readlink "$link")
+    if [ "$oldtarget" != "$target" ]; then
+        [ "$upgrade" = yes ] && [ "$oldtarget" = "$APPS/ecoFlow-0.1.0" ] &&
+            [ -d "$oldtarget" ] && [ -s "$BASE/counter.state" ] || die "Existing EcoFlow app points elsewhere; explicit --upgrade from 0.1.0 required."
+    fi
 fi
 if [ -e "$target" ] || [ -L "$target" ]; then
     [ -d "$target" ] && [ ! -L "$target" ] || die "App target is not a real directory."
@@ -45,7 +51,14 @@ done
 [ ! -L "$BASE" ] || die "Unexpected service directory symlink."
 [ ! -L "$INIT" ] || die "Unexpected init script symlink."
 if [ -e "$INIT" ]; then
-    cmp -s "$INIT" "$here/toon-ecoflow.init" || die "Existing init script differs; back it up before replacing."
+    if ! cmp -s "$INIT" "$here/toon-ecoflow.init"; then
+        [ "$upgrade" = yes ] && [ "$oldtarget" = "$APPS/ecoFlow-0.1.0" ] &&
+            [ -x "$BASE/toon-ecoflow" ] || die "Existing init script differs; explicit upgrade required."
+        # Only the previous shipped service script may be replaced automatically.
+        set -- $(sha256sum "$INIT")
+        [ "$1" = 27927e1d830204ebe43ea44561706c1b61e8277fc1f7ce87c62486345ae5f987 ] ||
+            die "Previous init script was modified; review and back it up manually."
+    fi
 fi
 rc=/etc/rc5.d/S95toon-ecoflow
 if [ -e "$rc" ] || [ -L "$rc" ]; then
@@ -71,6 +84,13 @@ else
     "$here/toon-ecoflow" --host "$host" --state "$BASE/counter.state" --init --once || die "Unable to initialize; inspect output."
     test -s "$BASE/counter.state" || die "No valid baseline; try again when all devices are online."
 fi
+if [ "$upgrade" = yes ] && [ "$oldtarget" = "$APPS/ecoFlow-0.1.0" ]; then
+    backup="$BASE/backup-0.1.0"
+    [ ! -e "$backup" ] || die "Previous upgrade backup exists; review before retrying."
+    mkdir "$backup"
+    cp -p "$BASE/toon-ecoflow" "$BASE/host" "$BASE/counter.state" "$backup/"
+    cp -p "$INIT" "$backup/toon-ecoflow.init"
+fi
 printf '%s\n' "$host" > "$BASE/host.new"
 mv "$BASE/host.new" "$BASE/host"
 # Copy files only after all conflict checks and state preparation succeeded.
@@ -84,6 +104,9 @@ if [ ! -d "$target" ]; then
         cp "$f" "$target/${f##*/}"
         chmod 644 "$target/${f##*/}"
     done
+fi
+if [ -L "$link" ] && [ "$(readlink "$link")" != "$target" ]; then
+    rm "$link"
 fi
 [ -L "$link" ] || ln -s "$target" "$link"
 cp "$here/toon-ecoflow.init" "$INIT.new"

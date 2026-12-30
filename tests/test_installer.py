@@ -40,7 +40,7 @@ with tempfile.TemporaryDirectory() as tmp:
     shutil.copytree(root / "app/ecoFlow", pkg / "ecoFlow")
     shutil.copyfile(root / "LICENSE", pkg / "LICENSE")
     # Emulate already installed QML symlink and matching source files.
-    target = apps / "ecoFlow-0.1.0"
+    target = apps / ("ecoFlow-" + (pkg / "ecoFlow/version.txt").read_text().strip())
     shutil.copytree(pkg / "ecoFlow", target)
     (apps / "ecoFlow").symlink_to(target)
     files = ["toon-ecoflow", "install.sh", "toon-ecoflow.init", "LICENSE"] + [
@@ -72,6 +72,18 @@ with tempfile.TemporaryDirectory() as tmp:
         run(str(init), "status", expected=3)
         run(*args, "--state-from", str(state), expected=1)  # no overwrite
         run(*args)  # reinstall preserves state
+        assert (base / "counter.state").read_text() == checkpoint
+        run(str(init), "stop")
+        # Emulate an installed 0.1.0 app and require explicit upgrade.
+        previous = apps / "ecoFlow-0.1.0"
+        shutil.copytree(target, previous)
+        (previous / "version.txt").write_text("0.1.0\n")
+        (apps / "ecoFlow").unlink()
+        (apps / "ecoFlow").symlink_to(previous)
+        run(*args, expected=1)
+        run(*args, "--upgrade")
+        assert (apps / "ecoFlow").resolve() == target
+        assert (base / "backup-0.1.0/counter.state").read_text() == checkpoint
         assert (base / "counter.state").read_text() == checkpoint
         run(str(init), "stop")
         (base / "counter.state").unlink()

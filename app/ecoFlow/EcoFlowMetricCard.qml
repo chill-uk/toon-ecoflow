@@ -6,7 +6,7 @@ Rectangle {
     property string metric: "soc"
     property var model
     property bool dim: false
-    property bool valid: !!model && (metric === "solar" ? model.solarOk : model.batteryOk)
+    property bool valid: !!model && (metric === "solar" ? model.solarOk : metric === "energy" ? model.energyOk : model.batteryOk)
     property string title: metric === "soc" ? "BATTERY CHARGE" :
                            metric === "energy" ? "STORED ENERGY" :
                            metric === "power" ? "BATTERY POWER" : "SOLAR POWER"
@@ -14,7 +14,7 @@ Rectangle {
                            metric === "energy" ? model.stored :
                            metric === "power" ? model.batteryPower : model.solar
     property string unit: metric === "soc" ? "%" : metric === "energy" ? "kWh" : "W"
-    property string detail: !valid ? (model ? model.status : "No data") :
+    property string detail: !valid ? (model && metric === "energy" && model.batteryOk ? "Confirming capacity" : model ? model.status : "No data") :
                             metric === "energy" ? "of " + model.capacity + " kWh (est.)" :
                             metric === "power" ? "Signed power" :
                             metric === "soc" ? model.online + " batteries online" : model.age
@@ -36,6 +36,7 @@ Rectangle {
     }
     Row {
         anchors.centerIn: parent
+        anchors.verticalCenterOffset: card.metric === "soc" ? -card.height * 0.05 : 0
         spacing: 4
         Text {
             id: valueText

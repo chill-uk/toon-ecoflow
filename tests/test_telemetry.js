@@ -32,4 +32,9 @@ assert.equal(decode({...d,battery:{...d.battery,socPercent:101}}).batteryOk,fals
 assert.equal(decode({...d,result:"error"}).status,"Read failed");
 assert.equal(context.decode("partial json", now).status,"No data");
 assert.equal(decode({...d,schemaVersion:2}).status,"No data");
+m=decode({...d,battery:{...d.battery,fullCapacityWh:null,estimatedStoredWh:null}});
+assert.equal(m.batteryOk,true);assert.equal(m.energyOk,false);assert.equal(m.soc,"25");
+assert.equal(m.stored,"--");
+assert.equal(context.validIPv4("192.168.1.128"),true);
+for(const ip of ["192.168.1.256","192.168.01.128","1.2.3","1.2.3.4;echo","1.2.3.4\n",""])assert.equal(context.validIPv4(ip),false);
 console.log("UI telemetry model tests passed");
