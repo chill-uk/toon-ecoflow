@@ -19,8 +19,8 @@ done
 case "$(uname -m)" in armv5*) ;; *) die "This package targets Toon 1 ARMv5 only.";; esac
 printf '%s\n' "$host" | awk -F. 'NF!=4{exit 1}{for(i=1;i<=4;i++)if($i!~/^[0-9]+$/||$i>255||length($i)>3||(length($i)>1&&substr($i,1,1)=="0"))exit 1} END{if(NR!=1)exit 1}' || die "Specify a valid IPv4 address."
 [ -d "$APPS" ] && [ -d /mnt/data/tsc ] && [ -d /etc/rc5.d ] || die "Expected rooted Toon layout not found."
-command -v update-rc.d >/dev/null || die "SysV update-rc.d not found."
-command -v sha256sum >/dev/null || die "sha256sum not found."
+which update-rc.d >/dev/null || die "SysV update-rc.d not found."
+which sha256sum >/dev/null || die "sha256sum not found."
 (cd "$here" && sha256sum -c SHA256SUMS) || die "Package checksum failed."
 version=$(cat "$here/ecoFlow/version.txt")
 case "$version" in ''|*[!0-9.]*) die "Invalid app version.";; esac
