@@ -7,7 +7,7 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 out="$root/dist/toon1"
 mkdir -p "$out"
 # Do not leave a stale apparently successful executable after a failed build.
-rm -f "$out/toon-ecoflow" "$out/SHA256SUMS" "$out/abi.txt"
+rm -f "$out/toon-ecoflow" "$out/SHA256SUMS" "$out/abi.txt" "$out/toon-ecoflow-toon1.tar.gz"
 image='php@sha256:a089cca89fc945c4a3fcbf425484985e1f121b06473bb1ae1f1e3afa3671f346'
 docker pull --platform linux/arm/v5 "$image"
 # Legacy image config does not declare an ARM variant. Inspect it, then use the
@@ -42,3 +42,5 @@ docker run --rm --pull never --network none --read-only \
     cd /out
     sha256sum toon-ecoflow > SHA256SUMS
 '
+
+sh "$root/scripts/package-toon1.sh"

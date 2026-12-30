@@ -1,0 +1,83 @@
+"""Exercise the actual shell scripts in an isolated fake Toon tree, without root."""
+import pathlib
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+
+root = pathlib.Path(__file__).resolve().parents[1]
+with tempfile.TemporaryDirectory() as tmp:
+    t = pathlib.Path(tmp)
+    base = t / "mnt/data/tsc/toon-ecoflow"
+    apps = t / "qmf/qml/apps"
+    init = t / "etc/init.d/toon-ecoflow"
+    rc = t / "etc/rc5.d/S95toon-ecoflow"
+    pkg = t / "package"
+    fakebin = t / "bin"
+    for d in (base.parent, apps, init.parent, rc.parent, pkg, fakebin, t / "tmp"):
+        d.mkdir(parents=True, exist_ok=True)
+    for name, script in {
+        "id": "#!/bin/sh\necho 0\n",
+        "uname": "#!/bin/sh\necho armv5tejl\n",
+        "update-rc.d": f'#!/bin/sh\nln -sf ../init.d/toon-ecoflow "{rc}"\n',
+    }.items():
+        p = fakebin / name
+        p.write_text(script)
+        p.chmod(0o755)
+    for name in ("install.sh", "toon-ecoflow.init"):
+        s = (root / "packaging" / name).read_text()
+        # Redirect only known absolute destination paths; actual /proc is used.
+        s = re.sub(r"/mnt/data/tsc|/qmf/qml/apps|/etc/init.d|/etc/rc5.d|/tmp/", lambda m: str(t) + m.group(), s)
+        s = s.replace("PATH=/sbin:/bin:/usr/sbin:/usr/bin", f"PATH={fakebin}:/sbin:/bin:/usr/sbin:/usr/bin")
+        (pkg / name).write_text(s)
+    # Native fake worker: behaves like a long-running process and retains
+    # a real /proc/PID/exe, so the PID verification/stop path is exercised.
+    worker = t / "worker.c"
+    worker.write_text("#include <unistd.h>\nint main(void){for(;;)sleep(1);return 0;}\n")
+    subprocess.run(["cc", str(worker), "-o", str(pkg / "toon-ecoflow")], check=True)
+    shutil.copytree(root / "app/ecoFlow", pkg / "ecoFlow")
+    shutil.copyfile(root / "LICENSE", pkg / "LICENSE")
+    # Emulate already installed QML symlink and matching source files.
+    target = apps / "ecoFlow-0.1.0"
+    shutil.copytree(pkg / "ecoFlow", target)
+    (apps / "ecoFlow").symlink_to(target)
+    files = ["toon-ecoflow", "install.sh", "toon-ecoflow.init", "LICENSE"] + [
+        str(p.relative_to(pkg)) for p in sorted((pkg / "ecoFlow").iterdir())]
+    with (pkg / "SHA256SUMS").open("w") as f:
+        subprocess.run(["sha256sum", *files], cwd=pkg, stdout=f, check=True)
+    state = t / "old.state"
+    checkpoint = "STREAM1 1439240194 5 4052 13 1798644353 0\n"
+    state.write_text(checkpoint)
+    env = dict(os.environ, PATH=f"{fakebin}:" + os.environ["PATH"])
+    def run(*args, expected=0):
+        p = subprocess.run(args, env=env, text=True, capture_output=True, timeout=30)
+        assert p.returncode == expected, (args, p.returncode, p.stdout, p.stderr)
+    args = ("sh", str(pkg / "install.sh"), "--host", "192.168.1.128")
+    # Test checksum failure before any persistent install files.
+    original = (pkg / "LICENSE").read_bytes()
+    (pkg / "LICENSE").write_text("bad")
+    run(*args, "--state-from", str(state), expected=1)
+    assert not base.exists()
+    (pkg / "LICENSE").write_bytes(original)
+    try:
+        run(*args, "--state-from", str(state))
+        assert (base / "counter.state").read_text() == checkpoint
+        assert rc.is_symlink()
+        run(str(init), "status")
+        run(str(init), "start")  # idempotent
+        run(*args, expected=1)  # running process blocks replacement
+        run(str(init), "stop")
+        run(str(init), "status", expected=3)
+        run(*args, "--state-from", str(state), expected=1)  # no overwrite
+        run(*args)  # reinstall preserves state
+        assert (base / "counter.state").read_text() == checkpoint
+        run(str(init), "stop")
+        (base / "counter.state").unlink()
+        run(str(init), "start", expected=1)  # no silent reset
+        run(*args, expected=1)
+    finally:
+        if init.exists():
+            subprocess.run([str(init), "stop"], env=env, timeout=30, check=False)
+print("Installer, migration, conflict, boot-link and service lifecycle tests passed")

@@ -1,6 +1,60 @@
 # toon-ecoflow
 
-Experimental standalone, read-only EcoFlow STREAM Modbus TCP telemetry for rooted Toon thermostats. Not yet a production integration. No Python, netcat, cloud API, MQTT or external runtime dependencies on Toon. The native CLI has been tested on rooted Toon 1; an experimental read-only QML app is now included but not yet verified on the device.
+Experimental standalone, read-only EcoFlow STREAM Modbus TCP telemetry for rooted Toon thermostats. Not yet a production integration. No Python, netcat, cloud API, MQTT or external runtime dependencies on Toon. The native CLI has been tested on rooted Toon 1; the read-only QML app and all four tiles were verified on rooted Toon 1 (firmware 6.1.8).
+
+## Experimental Toon 1 installer and automatic startup
+
+Build on your Mac/Linux Docker host: `sh scripts/build-toon1.sh`. This now also creates
+`dist/toon1/toon-ecoflow-toon1.tar.gz`. Copy the archive to Toon using SCP
+(or download the CI test artifact and copy its archive). On Toon, stop any
+manual driver first with Ctrl+C, then run:
+
+```sh
+cd /tmp
+tar -xzf toon-ecoflow-toon1.tar.gz
+cd toon-ecoflow-toon1
+sh install.sh --host MASTER_IPV4
+```
+
+For the existing development installation, preserve its native checkpoint by
+adding `--state-from /tmp/ecoflow-native-test.state` **on first install only**.
+Use the latest valid, stopped driver's checkpoint, not the older backup or the
+Solar Panel JSON counter. A fresh install without this option starts at zero
+and requires a successful complete Modbus sample. Reinstalls preserve the
+installed checkpoint and require the same master IP address.
+
+The installer verifies checksums, refuses a running development driver or
+conflicting app, adopts an identical existing QML installation, installs the
+native binary and checkpoint in `/mnt/data/tsc/toon-ecoflow/`, and registers
+`/etc/init.d/toon-ecoflow` for SysV runlevel 5 (S95). It starts the driver
+immediately. A first-time QML installation needs a normal reboot to register
+tiles; an existing matching app does not. No stock firmware apps, P1 counters,
+RRD configurations or Solar Panel files are modified.
+
+```sh
+/etc/init.d/toon-ecoflow status
+cat /tmp/toon-ecoflow-live.json
+/etc/init.d/toon-ecoflow stop
+/etc/init.d/toon-ecoflow start
+```
+
+The service uses the same reset-aware persistent checkpoint cadence (at most
+every five minutes of changed generation, plus baseline/reset). UI samples
+and PID file are in RAM. The service retries failed reads in its polling loop;
+it starts at boot but does not automatically respawn after an unexpected
+process exit. It leaves experimental BoxTalk publishing off, and does not
+write unbounded log files. For diagnostics, stop the service before running
+the executable manually with `--verbose` and the installed checkpoint.
+To disable boot startup without deleting data:
+
+```sh
+/etc/init.d/toon-ecoflow stop
+update-rc.d -f toon-ecoflow remove
+```
+
+The installer and boot behavior require on-device validation; this remains a
+development package, not a ToonStore release. Existing Solar Panel integration
+may coexist, but avoid running duplicate native snapshot publishers.
 
 ## Why native?
 
@@ -53,7 +107,7 @@ Battery reads use the same validated FC03 transport and add five requests includ
 
 ## Experimental touchscreen app
 
-The app under `app/ecoFlow/` is a Toon 1/2 QtQuick 2.1-compatible design candidate, using the existing Toon app/widget APIs demonstrated by [Solar Panel](https://github.com/ToonSoftwareCollective/solarPanel). Device rendering and launcher registration have not yet been verified. No installation, reboot or configuration modification is performed by the build.
+The app under `app/ecoFlow/` is a Toon 1/2 QtQuick 2.1-compatible design candidate, using the existing Toon app/widget APIs demonstrated by [Solar Panel](https://github.com/ToonSoftwareCollective/solarPanel). Device rendering and launcher registration were verified on rooted Toon 1 with firmware 6.1.8. No installation, reboot or configuration modification is performed by the build.
 
 Four home tiles open an overview: battery SOC, estimated stored energy, signed battery power, and instantaneous solar power. The app reads a single small RAM-backed file through Toon's existing FileIO module every ten seconds. It never contacts EcoFlow, writes to RRD, changes settings, or launches a background process. Zero is a valid measurement; malformed, disconnected, incomplete and stale readings display as unavailable. The UI considers snapshots older than 180 seconds stale, and battery timestamps are checked separately.
 
@@ -134,4 +188,4 @@ The gate deliberately rejects binaries with missing or incompatible kernel notes
 
 Run `sh scripts/build-toon1.sh` on a Docker host with ARM Linux emulation enabled. The script uses an official, digest-pinned ARMv5 Debian Jessie image that already includes GCC 4.9-era development tools and glibc 2.19 ([image history](https://hub.docker.com/layers/library/php/7.1-jessie/images/sha256-a089cca89fc945c4a3fcbf425484985e1f121b06473bb1ae1f1e3afa3671f346)). Its image happens to be distributed as PHP 7.1 Jessie; PHP is never executed, linked or deployed. This legacy software is end-of-life and is used only in a read-only, non-root, network-isolated build container. No apt downloads, credential mounting or insecure repository-signature overrides are needed.
 
-The script enforces the ARM EABI/loader, soft-float, glibc version and Linux ABI note, runs counter tests under ARM emulation, strips the binary and writes `dist/toon1/` containing the executable, checksum and ABI report. GitHub Actions uploads those files only if the build passes. It is an experimental artifact, not a release or installer. ARM emulation uses the host kernel and cannot demonstrate compatibility with the actual old Toon kernel or firmware libc builds. On-device preview remains mandatory.
+The script enforces the ARM EABI/loader, soft-float, glibc version and Linux ABI note, runs counter tests under ARM emulation, strips the binary and writes `dist/toon1/` containing the executable, checksum and ABI report. GitHub Actions uploads those files and the offline installer archive only if the build passes. These are experimental test artifacts, not a production release. ARM emulation uses the host kernel and cannot demonstrate compatibility with the actual old Toon kernel or firmware libc builds. On-device preview remains mandatory.

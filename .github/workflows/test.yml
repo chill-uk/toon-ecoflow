@@ -34,4 +34,5 @@ jobs:
           echo "Checked out $(git rev-parse HEAD) ($(git rev-parse --show-object-format))"
       - run: make test
       - run: node tests/test_telemetry.js
+      - run: python3 tests/test_installer.py
       - run: make clean && make test CFLAGS="-O1 -g -Wall -Wextra -Werror -std=c99 -fsanitize=undefined"

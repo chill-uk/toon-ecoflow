@@ -8,6 +8,9 @@ on:
       - tests/test_counter.c
       - scripts/build-toon1.sh
       - scripts/check-arm.sh
+      - scripts/package-toon1.sh
+      - packaging/**
+      - app/ecoFlow/**
       - .github/workflows/toon1.yml
 permissions:
   contents: read
@@ -47,7 +50,7 @@ jobs:
           platforms: arm
       - name: Build and verify old ABI under ARM emulation
         run: sh scripts/build-toon1.sh
-      - name: Publish test artifact only
+      - name: Publish test installer artifact
         uses: actions/upload-artifact@v4
         with:
           name: toon-ecoflow-toon1-test

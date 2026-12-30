@@ -1,0 +1,97 @@
+#!/bin/sh
+# Install only our own paths. No package manager, RRD edits or GUI restart.
+set -eu
+umask 077
+die() { echo "Install: $*" >&2; exit 1; }
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+BASE=/mnt/data/tsc/toon-ecoflow
+APPS=/qmf/qml/apps
+INIT=/etc/init.d/toon-ecoflow
+host= state_from=
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --host) [ "$#" -ge 2 ] || die "Missing host"; host=$2; shift 2;;
+        --state-from) [ "$#" -ge 2 ] || die "Missing state path"; state_from=$2; shift 2;;
+        *) die "Usage: sh install.sh --host IPv4 [--state-from PATH]";;
+    esac
+done
+[ "$(id -u)" = 0 ] || die "Run as root on Toon."
+case "$(uname -m)" in armv5*) ;; *) die "This package targets Toon 1 ARMv5 only.";; esac
+printf '%s\n' "$host" | awk -F. 'NF!=4{exit 1}{for(i=1;i<=4;i++)if($i!~/^[0-9]+$/||$i>255||length($i)>3||(length($i)>1&&substr($i,1,1)=="0"))exit 1} END{if(NR!=1)exit 1}' || die "Specify a valid IPv4 address."
+[ -d "$APPS" ] && [ -d /mnt/data/tsc ] && [ -d /etc/rc5.d ] || die "Expected rooted Toon layout not found."
+command -v update-rc.d >/dev/null || die "SysV update-rc.d not found."
+command -v sha256sum >/dev/null || die "sha256sum not found."
+(cd "$here" && sha256sum -c SHA256SUMS) || die "Package checksum failed."
+version=$(cat "$here/ecoFlow/version.txt")
+case "$version" in ''|*[!0-9.]*) die "Invalid app version.";; esac
+target="$APPS/ecoFlow-$version"
+link="$APPS/ecoFlow"
+# Refuse to overwrite any other app/version or a modified QML installation.
+if [ -e "$link" ] || [ -L "$link" ]; then
+    [ -L "$link" ] && [ "$(readlink "$link")" = "$target" ] || die "Existing EcoFlow app points elsewhere."
+fi
+if [ -e "$target" ] || [ -L "$target" ]; then
+    [ -d "$target" ] && [ ! -L "$target" ] || die "App target is not a real directory."
+    for f in "$here/ecoFlow/"*; do
+        cmp -s "$f" "$target/${f##*/}" || die "Existing app differs: ${f##*/}. Back it up before replacing."
+    done
+fi
+# Detect the manual development driver or an already-running installed service.
+# No killall: the operator must stop their own foreground session.
+for proc in /proc/[0-9]*/exe; do
+    exe=$(readlink "$proc" 2>/dev/null) || continue
+    case "${exe##*/}" in toon-ecoflow|toon-ecoflow-*|toon-ecoflow\ *) die "Stop running EcoFlow driver first: $exe";; esac
+done
+[ ! -L "$BASE" ] || die "Unexpected service directory symlink."
+[ ! -L "$INIT" ] || die "Unexpected init script symlink."
+if [ -e "$INIT" ]; then
+    cmp -s "$INIT" "$here/toon-ecoflow.init" || die "Existing init script differs; back it up before replacing."
+fi
+rc=/etc/rc5.d/S95toon-ecoflow
+if [ -e "$rc" ] || [ -L "$rc" ]; then
+    [ -L "$rc" ] && [ "$(readlink "$rc")" = ../init.d/toon-ecoflow ] || die "Existing boot link conflicts."
+fi
+mkdir -p "$BASE"
+chmod 700 "$BASE"
+# The durable state is never replaced by a reinstall or initialized at boot.
+if [ -e "$BASE/counter.state" ]; then
+    [ -z "$state_from" ] || die "Existing service checkpoint: omit --state-from to preserve it."
+    [ -f "$BASE/host" ] && [ "$(cat "$BASE/host")" = "$host" ] || die "Host differs from existing installation; review first."
+elif [ -e "$BASE/host" ]; then
+    die "Checkpoint missing from existing installation; recover it manually."
+elif [ -n "$state_from" ]; then
+    [ -f "$state_from" ] && [ -s "$state_from" ] || die "Source checkpoint not found."
+    # Validate exactly the driver's STREAM1 checkpoint syntax/ranges before importing.
+    awk 'NR!=1||NF!=7||$1!="STREAM1"{exit 1} {for(i=2;i<=7;i++)if($i!~/^[0-9]+$/)exit 1;if($2<1||$2>4294967295||$3<1||$3>65535||$4>2147483647||$5>2147483647||$6<1||$7>4294967295)exit 1} END{if(NR!=1)exit 1}' "$state_from" || die "Invalid source checkpoint."
+    cp "$state_from" "$BASE/counter.state.new"
+    chmod 600 "$BASE/counter.state.new"
+    mv "$BASE/counter.state.new" "$BASE/counter.state"
+else
+    echo "Establishing initial baseline (requires online EcoFlow system)..."
+    "$here/toon-ecoflow" --host "$host" --state "$BASE/counter.state" --init --once || die "Unable to initialize; inspect output."
+    test -s "$BASE/counter.state" || die "No valid baseline; try again when all devices are online."
+fi
+printf '%s\n' "$host" > "$BASE/host.new"
+mv "$BASE/host.new" "$BASE/host"
+# Copy files only after all conflict checks and state preparation succeeded.
+cp "$here/toon-ecoflow" "$BASE/toon-ecoflow.new"
+chmod 700 "$BASE/toon-ecoflow.new"
+mv "$BASE/toon-ecoflow.new" "$BASE/toon-ecoflow"
+if [ ! -d "$target" ]; then
+    mkdir "$target"
+    chmod 755 "$target"
+    for f in "$here/ecoFlow/"*; do
+        cp "$f" "$target/${f##*/}"
+        chmod 644 "$target/${f##*/}"
+    done
+fi
+[ -L "$link" ] || ln -s "$target" "$link"
+cp "$here/toon-ecoflow.init" "$INIT.new"
+chmod 755 "$INIT.new"
+mv "$INIT.new" "$INIT"
+update-rc.d toon-ecoflow start 95 5 . stop 05 0 1 6 .
+[ -L "$rc" ] || die "Boot link not created; do not assume autostart is enabled."
+sync
+"$INIT" start
+echo "Installed. On first installation, reboot Toon to register the tiles."
+echo "Existing tiles need no reconfiguration. No production logger was changed."
