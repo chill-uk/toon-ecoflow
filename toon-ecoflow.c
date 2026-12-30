@@ -222,7 +222,7 @@ int main(int argc,char **argv){
     }
     signal(SIGINT,handle_signal);signal(SIGTERM,handle_signal);signal(SIGPIPE,SIG_IGN);
     do{
-        struct sample s;int64_t now=(int64_t)time(NULL);
+        struct sample s={0};int64_t now=(int64_t)time(NULL);
         if(sample_read(ip,port,unit,&s)||now<=0){
             c.pending=0;puts("{\"result\":\"error\",\"status\":\"read-failed\"}");rc=1;
         }else{
