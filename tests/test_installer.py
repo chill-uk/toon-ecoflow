@@ -74,18 +74,21 @@ with tempfile.TemporaryDirectory() as tmp:
         run(*args)  # reinstall preserves state
         assert (base / "counter.state").read_text() == checkpoint
         run(str(init), "stop")
-        # Emulate an installed 0.1.0 app and require explicit upgrade.
-        previous = apps / "ecoFlow-0.1.0"
-        shutil.copytree(target, previous)
-        (previous / "version.txt").write_text("0.1.0\n")
-        (apps / "ecoFlow").unlink()
-        (apps / "ecoFlow").symlink_to(previous)
-        run(*args, expected=1)
-        run(*args, "--upgrade")
-        assert (apps / "ecoFlow").resolve() == target
-        assert (base / "backup-0.1.0/counter.state").read_text() == checkpoint
-        assert (base / "counter.state").read_text() == checkpoint
-        run(str(init), "stop")
+        # Both published versions can upgrade directly, with state preserved.
+        for version in ("0.1.0", "0.2.0"):
+            previous = apps / ("ecoFlow-" + version)
+            shutil.copytree(target, previous)
+            (previous / "version.txt").write_text(version + "\n")
+            (apps / "ecoFlow").unlink()
+            (apps / "ecoFlow").symlink_to(previous)
+            run(*args, expected=1)
+            run(*args, "--upgrade")
+            assert (apps / "ecoFlow").resolve() == target
+            assert previous.is_dir()
+            assert (base / ("backup-" + version) / "counter.state").read_text() == checkpoint
+            assert (base / ("backup-" + version) / "toon-ecoflow.init").exists()
+            assert (base / "counter.state").read_text() == checkpoint
+            run(str(init), "stop")
         (base / "counter.state").unlink()
         run(str(init), "start", expected=1)  # no silent reset
         run(*args, expected=1)

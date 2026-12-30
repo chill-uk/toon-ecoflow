@@ -28,12 +28,11 @@ Item {
             }
         } catch(e) { currentHost = "" }
     }
-    onVisibleChanged: {
-        if (visible) {
-            refresh()
-            if (pending === "") { entry = currentHost; message = "" }
-        }
+    function prepare() {
+        refresh()
+        if (pending === "") { entry = currentHost; message = "" }
     }
+    onVisibleChanged: if (visible) prepare()
     Timer { interval: 3000; repeat: true; running: root.visible; onTriggered: root.refresh() }
     Timer {
         id: deadline; interval: 180000
@@ -58,24 +57,24 @@ Item {
         anchors.left: parent.left; anchors.top: parent.top
         anchors.bottom: parent.bottom
         width: parent.width * 0.49
-        spacing: 12
-        Text { text: "EcoFlow master IP address"; color: root.ink; font.pixelSize: 21; font.bold: true; width: parent.width; wrapMode: Text.WordWrap }
-        Text { text: "Current: " + (root.currentHost || "Service unavailable"); color: root.ink; font.pixelSize: 16; width: parent.width; wrapMode: Text.WordWrap }
+        spacing: Math.max(4, Math.min(12, root.height * 0.025))
+        Text { text: "EcoFlow master IP address"; color: root.ink; font.pixelSize: Math.min(21, Math.max(15, root.height * 0.06)); font.bold: true; width: parent.width; wrapMode: Text.WordWrap }
+        Text { text: "Current: " + (root.currentHost || "Service unavailable"); color: root.ink; font.pixelSize: Math.min(16, Math.max(12, root.height * 0.045)); width: parent.width; wrapMode: Text.WordWrap }
         Rectangle {
-            width: parent.width; height: 48; radius: 6
+            width: parent.width; height: Math.min(48, root.height * 0.14); radius: 6
             color: root.buttonColor
-            Text { anchors.centerIn: parent; text: root.entry || "IPv4 address"; color: root.ink; font.pixelSize: 25 }
+            Text { anchors.centerIn: parent; text: root.entry || "IPv4 address"; color: root.ink; font.pixelSize: Math.min(25, root.width * 0.035) }
         }
-        Text { text: root.message || "Enter the master's IPv4 address."; color: root.ink; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 16 }
+        Text { text: root.message || "Enter the master's IPv4 address."; color: root.ink; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: Math.min(16, Math.max(12, root.height * 0.045)) }
         Rectangle {
-            width: parent.width; height: 46; radius: 6
+            width: parent.width; height: Math.min(46, root.height * 0.14); radius: 6
             property bool enabledButton: root.pending === "" && root.currentHost !== "" && Telemetry.validIPv4(root.entry)
             color: enabledButton ? "#33936d" : root.buttonColor
             Text { anchors.centerIn: parent; text: "Save"; color: parent.enabledButton ? "white" : root.ink; font.pixelSize: 20; font.bold: true }
             MouseArea { anchors.fill: parent; enabled: parent.enabledButton; onClicked: root.submit() }
         }
         Rectangle {
-            width: parent.width; height: 38; radius: 6; color: root.buttonColor
+            width: parent.width; height: Math.min(38, root.height * 0.12); radius: 6; color: root.buttonColor
             Text { anchors.centerIn: parent; text: "Clear"; color: root.ink; font.pixelSize: 17 }
             MouseArea { anchors.fill: parent; enabled: root.pending === ""; onClicked: root.entry = "" }
         }

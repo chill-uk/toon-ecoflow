@@ -8,11 +8,15 @@ import "Telemetry.js" as Telemetry
 App {
     id: root
     property url overviewUrl: "EcoFlowOverview.qml"
+    property url settingsFrameUrl: "EcoFlowSettingsFrame.qml"
+    property EcoFlowSettingsFrame ecoFlowSettingsFrame
     property EcoFlowOverview ecoflowOverview
     property var telemetry: Telemetry.empty("Waiting for data")
 
     function init() {
         registry.registerWidget("screen", overviewUrl, root, "ecoflowOverview")
+        registry.registerWidget("settingsFrame", settingsFrameUrl, root, "ecoFlowSettingsFrame",
+                                {categoryName: "EcoFlow", categoryWeight: 320})
         registerMetric("EcoFlowSocTile.qml", "Battery charge")
         registerMetric("EcoFlowEnergyTile.qml", "Stored energy")
         registerMetric("EcoFlowPowerTile.qml", "Battery power")

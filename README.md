@@ -51,11 +51,11 @@ To disable boot startup without deleting data:
 update-rc.d -f toon-ecoflow remove
 ```
 
-The 0.1.0 installer and automatic boot launch were verified on Toon 1; the 0.2.0 upgrade and settings screen require on-device validation. This remains a
+The 0.1.0 installer and automatic boot launch were verified on Toon 1; the 0.2.1 upgrade and native settings frame require on-device validation. This remains a
 development package, not a ToonStore release. Existing Solar Panel integration
 may coexist, but avoid running duplicate native snapshot publishers.
 
-### Upgrade from 0.1.0 to 0.2.0
+### Upgrade from 0.1.0 or 0.2.0 to 0.2.1
 
 Stop the installed service, copy and extract the rebuilt package, and run
 the installer with the currently configured host and the explicit upgrade flag:
@@ -67,12 +67,15 @@ sh install.sh --host MASTER_IPV4 --upgrade
 
 Do not pass --state-from on upgrades. The old QML directory remains installed
 but inactive, and the old driver, init script, host and checkpoint are backed
-up in /mnt/data/tsc/toon-ecoflow/backup-0.1.0/. The live persistent checkpoint
+up in /mnt/data/tsc/toon-ecoflow/backup-0.1.0/ or backup-0.2.0/. The live persistent checkpoint
 is retained, not restored from the backup. Reboot after installation to load
-the new QML. Only the known 0.1.0 service script can be replaced automatically.
+the new QML. Only the known 0.1.0 service script can be replaced automatically when it differs from the current service.
 
-Tap Settings in the EcoFlow overview to enter a new IPv4 address using a
-numeric keypad. The UI writes a request in RAM. The driver validates FC03
+Open the main Toon menu, then Settings → EcoFlow to enter a new IPv4 address
+using a numeric keypad. No tile needs to be added first. The settingsFrame
+registration follows [TSC Settings](https://github.com/ToonSoftwareCollective/tscSettings)
+and requires the rooted firmware’s support for third-party settings categories.
+The overview and four home tiles remain available independently. The UI writes a request in RAM. The driver validates FC03
 responses, master flag, group ID, member count, and all members online
 before atomically saving the new address. A failed or different-group
 request retains the old address and resumes old-host polling next cycle.

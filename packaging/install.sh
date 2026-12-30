@@ -7,7 +7,7 @@ here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 BASE=/mnt/data/tsc/toon-ecoflow
 APPS=/qmf/qml/apps
 INIT=/etc/init.d/toon-ecoflow
-host= state_from= upgrade=no oldtarget=
+host= state_from= upgrade=no oldtarget= previous_version=
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --host) [ "$#" -ge 2 ] || die "Missing host"; host=$2; shift 2;;
@@ -32,8 +32,15 @@ if [ -e "$link" ] || [ -L "$link" ]; then
     [ -L "$link" ] || die "Existing EcoFlow app is not a symlink."
     oldtarget=$(readlink "$link")
     if [ "$oldtarget" != "$target" ]; then
-        [ "$upgrade" = yes ] && [ "$oldtarget" = "$APPS/ecoFlow-0.1.0" ] &&
-            [ -d "$oldtarget" ] && [ -s "$BASE/counter.state" ] || die "Existing EcoFlow app points elsewhere; explicit --upgrade from 0.1.0 required."
+        case "$oldtarget" in
+            "$APPS/ecoFlow-0.1.0") previous_version=0.1.0;;
+            "$APPS/ecoFlow-0.2.0") previous_version=0.2.0;;
+            *) die "Unsupported existing EcoFlow app version.";;
+        esac
+        [ "$upgrade" = yes ] && [ -d "$oldtarget" ] && [ ! -L "$oldtarget" ] &&
+            [ -f "$oldtarget/version.txt" ] && [ "$(cat "$oldtarget/version.txt")" = "$previous_version" ] &&
+            [ -s "$BASE/counter.state" ] && [ -x "$BASE/toon-ecoflow" ] &&
+            [ -f "$INIT" ] || die "Explicit --upgrade from an intact 0.1.0 or 0.2.0 installation required."
     fi
 fi
 if [ -e "$target" ] || [ -L "$target" ]; then
@@ -52,7 +59,7 @@ done
 [ ! -L "$INIT" ] || die "Unexpected init script symlink."
 if [ -e "$INIT" ]; then
     if ! cmp -s "$INIT" "$here/toon-ecoflow.init"; then
-        [ "$upgrade" = yes ] && [ "$oldtarget" = "$APPS/ecoFlow-0.1.0" ] &&
+        [ "$upgrade" = yes ] && [ "$previous_version" = 0.1.0 ] &&
             [ -x "$BASE/toon-ecoflow" ] || die "Existing init script differs; explicit upgrade required."
         # Only the previous shipped service script may be replaced automatically.
         set -- $(sha256sum "$INIT")
@@ -84,8 +91,8 @@ else
     "$here/toon-ecoflow" --host "$host" --state "$BASE/counter.state" --init --once || die "Unable to initialize; inspect output."
     test -s "$BASE/counter.state" || die "No valid baseline; try again when all devices are online."
 fi
-if [ "$upgrade" = yes ] && [ "$oldtarget" = "$APPS/ecoFlow-0.1.0" ]; then
-    backup="$BASE/backup-0.1.0"
+if [ -n "$previous_version" ]; then
+    backup="$BASE/backup-$previous_version"
     [ ! -e "$backup" ] || die "Previous upgrade backup exists; review before retrying."
     mkdir "$backup"
     cp -p "$BASE/toon-ecoflow" "$BASE/host" "$BASE/counter.state" "$backup/"
@@ -116,5 +123,5 @@ update-rc.d toon-ecoflow start 95 5 . stop 05 0 1 6 .
 [ -L "$rc" ] || die "Boot link not created; do not assume autostart is enabled."
 sync
 "$INIT" start
-echo "Installed. On first installation, reboot Toon to register the tiles."
+echo "Installed. After a first installation or UI upgrade, reboot Toon to register the widgets."
 echo "Existing tiles need no reconfiguration. No production logger was changed."
