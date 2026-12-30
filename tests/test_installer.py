@@ -75,7 +75,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert (base / "counter.state").read_text() == checkpoint
         run(str(init), "stop")
         # All previous versions can upgrade directly, with state preserved.
-        for version in ("0.1.0", "0.2.0", "0.2.1"):
+        for version in ("0.1.0", "0.2.0", "0.2.1", "0.2.2"):
             previous = apps / ("ecoFlow-" + version)
             shutil.copytree(target, previous)
             (previous / "version.txt").write_text(version + "\n")

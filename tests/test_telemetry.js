@@ -38,3 +38,51 @@ assert.equal(m.stored,"--");
 assert.equal(context.validIPv4("192.168.1.128"),true);
 for(const ip of ["192.168.1.256","192.168.01.128","1.2.3","1.2.3.4;echo","1.2.3.4\n",""])assert.equal(context.validIPv4(ip),false);
 console.log("UI telemetry model tests passed");
+
+// Exercise the settings screen's actual JavaScript functions with mocked
+// FileIO and timer objects; this does not emulate QML rendering.
+const ui = fs.readFileSync("app/ecoFlow/EcoFlowSettings.qml", "utf8");
+let report = {host: "192.168.1.128", requestedHost: "", status: "ready"};
+let request = "", writes = 0, timer = false;
+const settingsContext = {
+    Telemetry: context, entry: "", currentHost: "", pending: "",
+    editing: false, message: "", messageKind: "neutral",
+    settings: {read: () => JSON.stringify(report)},
+    request: {write: s => {request = s; writes++;}, read: () => request},
+    deadline: {restart: () => {timer = true;}, stop: () => {timer = false;}}
+};
+vm.createContext(settingsContext);
+const binding = ui.match(/property bool canSave: ([\s\S]*?)\n    property string ink:/)[1];
+Object.defineProperty(settingsContext, "canSave", {
+    get: () => vm.runInContext(binding, settingsContext)
+});
+for (const name of ["refresh", "prepare", "edit", "submit"]) {
+    const start = ui.indexOf("    function " + name + "(");
+    const end = ui.indexOf("\n    }", start);
+    assert.ok(start >= 0 && end > start);
+    vm.runInContext(ui.slice(start, end + 6), settingsContext);
+}
+const u = settingsContext;
+u.prepare();
+assert.equal(u.entry, report.host);
+assert.equal(u.canSave, false);
+u.edit("192.168.1.999"); u.submit(); assert.equal(writes, 0);
+u.edit("192.168.1.129");
+assert.equal(u.canSave, true);
+u.submit();
+assert.equal(request, "192.168.1.129\n");
+assert.equal(timer, true);
+assert.equal(u.canSave, false);
+u.edit("192.168.1.130");
+assert.equal(u.entry, "192.168.1.129");
+report = {...report, requestedHost: "192.168.1.129", status: "checking"};
+u.refresh(); assert.equal(u.pending, "192.168.1.129");
+report = {...report, status: "different-group"};
+u.refresh(); assert.equal(u.currentHost, "192.168.1.128");
+assert.equal(u.messageKind, "warning"); assert.equal(timer, false);
+u.edit("192.168.1.130"); u.submit();
+report = {host:"192.168.1.130", requestedHost:"192.168.1.130", status:"saved"};
+u.refresh(); assert.equal(u.entry, "192.168.1.130");
+assert.equal(u.messageKind, "success"); assert.equal(u.canSave, false);
+assert.equal(u.editing, false);
+console.log("Settings edit, validation and confirmation tests passed");

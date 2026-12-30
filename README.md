@@ -51,11 +51,11 @@ To disable boot startup without deleting data:
 update-rc.d -f toon-ecoflow remove
 ```
 
-The 0.1.0 installer and automatic boot launch were verified on Toon 1. The native Settings category appeared on Toon 1 after removing a circular QML type dependency from 0.2.1; 0.2.2 includes that confirmed fix. Full 0.2.2 package installation and address-change testing remain to be verified on device. This remains a
+The 0.1.0 installer and automatic boot launch were verified on Toon 1. The native Settings category appeared on Toon 1 after removing a circular QML type dependency from 0.2.1; 0.2.2 includes that confirmed fix. 0.2.3 refreshes the network settings layout with separate current and proposed addresses, a touch keypad and clear validation feedback. Full package installation, the redesigned layout and address-change testing remain to be verified on device. This remains a
 development package, not a ToonStore release. Existing Solar Panel integration
 may coexist, but avoid running duplicate native snapshot publishers.
 
-### Upgrade from 0.1.0, 0.2.0 or 0.2.1 to 0.2.2
+### Upgrade from 0.1.0, 0.2.0, 0.2.1 or 0.2.2 to 0.2.3
 
 Stop the installed service, copy and extract the rebuilt package, and run
 the installer with the currently configured host and the explicit upgrade flag:
@@ -67,7 +67,7 @@ sh install.sh --host MASTER_IPV4 --upgrade
 
 Do not pass --state-from on upgrades. The old QML directory remains installed
 but inactive, and the old driver, init script, host and checkpoint are backed
-up in /mnt/data/tsc/toon-ecoflow/backup-0.1.0/, backup-0.2.0/ or backup-0.2.1/. The live persistent checkpoint
+up in /mnt/data/tsc/toon-ecoflow/backup-0.1.0/, backup-0.2.0/, backup-0.2.1/ or backup-0.2.2/. The live persistent checkpoint
 is retained, not restored from the backup. Reboot after installation to load
 the new QML. Only the known 0.1.0 service script can be replaced automatically when it differs from the current service.
 
