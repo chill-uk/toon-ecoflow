@@ -20,8 +20,28 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git clone --depth=1 --branch main "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
-          git remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          set -eu
+          branch="${GITHUB_BASE_REF:-$GITHUB_REF_NAME}"
+          url="https://github.com/${GITHUB_REPOSITORY}.git"
+          auth_url="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          trap 'git remote set-url origin "$url" 2>/dev/null || true' EXIT
+          git clone --depth=1 --branch "$branch" "$auth_url" .
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            git fetch --depth=1 origin "$GITHUB_REF"
+            git checkout --detach FETCH_HEAD
+          fi
+          actual=$(git rev-parse HEAD)
+          if [ "${#actual}" = "${#GITHUB_SHA}" ]; then
+            if [ "$actual" != "$GITHUB_SHA" ]; then
+              git fetch --depth=1 origin "$GITHUB_SHA"
+              git checkout --detach FETCH_HEAD
+              test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+            fi
+          else
+            echo "::warning::Event and cloned Git hashes have different lengths; building the resolved ref, not a pinned event commit."
+          fi
+          git remote set-url origin "$url"
+          echo "Checked out $(git rev-parse HEAD) ($(git rev-parse --show-object-format))"
       - uses: docker/setup-qemu-action@v3
         with:
           platforms: arm
