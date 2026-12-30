@@ -1,0 +1,33 @@
+name: Toon 1 ARMv5 build
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - toon-ecoflow.c
+      - tests/test_counter.c
+      - scripts/build-toon1.sh
+      - scripts/check-arm.sh
+      - .github/workflows/toon1.yml
+permissions:
+  contents: read
+jobs:
+  armv5:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm
+      - name: Build and verify old ABI under ARM emulation
+        run: sh scripts/build-toon1.sh
+      - name: Publish test artifact only
+        uses: actions/upload-artifact@v4
+        with:
+          name: toon-ecoflow-toon1-test
+          path: dist/toon1/
+          if-no-files-found: error
+          retention-days: 14

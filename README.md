@@ -59,3 +59,9 @@ make CC=/path/to/arm-linux-gnueabi-gcc CFLAGS="-Os -Wall -Wextra -Werror -std=c9
 sh scripts/check-arm.sh toon-ecoflow /path/to/arm-linux-gnueabi-readelf
 ```
 The gate deliberately rejects binaries with missing or incompatible kernel notes instead of stripping them to bypass checks. It is necessary but not sufficient: the firmware may lack individual symbols even when the version matches.
+
+### Reproducible Toon 1 build (Docker / GitHub Actions)
+
+Run `sh scripts/build-toon1.sh` on a Docker host with ARM Linux emulation enabled. The script uses an official, digest-pinned ARMv5 Debian Jessie image that already includes GCC 4.9-era development tools and glibc 2.19 ([image history](https://hub.docker.com/layers/library/php/7.1-jessie/images/sha256-a089cca89fc945c4a3fcbf425484985e1f121b06473bb1ae1f1e3afa3671f346)). Its image happens to be distributed as PHP 7.1 Jessie; PHP is never executed, linked or deployed. This legacy software is end-of-life and is used only in a read-only, non-root, network-isolated build container. No apt downloads, credential mounting or insecure repository-signature overrides are needed.
+
+The script enforces the ARM EABI/loader, soft-float, glibc version and Linux ABI note, runs counter tests under ARM emulation, strips the binary and writes `dist/toon1/` containing the executable, checksum and ABI report. GitHub Actions uploads those files only if the build passes. It is an experimental artifact, not a release or installer. ARM emulation uses the host kernel and cannot demonstrate compatibility with the actual old Toon kernel or firmware libc builds. On-device preview remains mandatory.
