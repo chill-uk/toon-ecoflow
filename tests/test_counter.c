@@ -21,5 +21,22 @@ int main(void){
     char path[]="/tmp/toon-ecoflow-counter.XXXXXX";int fd=mkstemp(path);assert(fd>=0);close(fd);
     assert(save(path,&c)==0);struct counter restored={0};assert(load(path,&restored)==0);
     assert(restored.raw==20&&restored.total==46&&restored.resets==1);unlink(path);
-    puts("counter tests passed");return 0;
+    /* Verify both isolated device descriptions and NUL-framed notifications.
+     * Socketpair avoids ever connecting to a real Toon hub. */
+    int peer[2];assert(socketpair(AF_UNIX,SOCK_STREAM,0,peer)==0);
+    assert(fcntl(peer[0],F_SETFL,O_NONBLOCK)==0);
+    assert(bxt_publish(&peer[0],46,128.6)==0);
+    assert(shutdown(peer[0],SHUT_WR)==0);
+    char frames[4096];size_t used=0;ssize_t n;
+    while((n=read(peer[1],frames+used,sizeof frames-used))>0)used+=(size_t)n;
+    assert(n==0&&used>0&&used<sizeof frames&&frames[used-1]==0);
+    char *f=frames;
+    assert(strstr(f,DEV)&&strstr(f,POWER_DEV)&&strstr(f,"ElectricityFlowMeter"));
+    f+=strlen(f)+1;
+    assert(strstr(f,DEV)&&strstr(f,"<CurrentElectricityQuantity>46</CurrentElectricityQuantity>"));
+    f+=strlen(f)+1;
+    assert(strstr(f,POWER_DEV)&&strstr(f,"<CurrentElectricityFlow>129</CurrentElectricityFlow>"));
+    f+=strlen(f)+1;assert(f==frames+used);
+    close(peer[0]);close(peer[1]);
+    puts("counter and BoxTalk frame tests passed");return 0;
 }
