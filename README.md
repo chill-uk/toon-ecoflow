@@ -14,7 +14,9 @@ make test
 ./toon-ecoflow --host MASTER_IPV4 --interval 30
 ```
 
-Replace MASTER_IPV4 with your STREAM system master's address. Default Modbus port 502, unit 1. Polling is sequential and bounded, with one retry for failed reads. Interval is a sleep after a poll, not a fixed-rate schedule.
+Replace MASTER_IPV4 with your STREAM system master's address. Default Modbus port 502, unit 1. Polling uses one TCP connection per FC03 request, a 2-second gap between connections, a 5-second response deadline and up to two retries on transient failures. Permanent Modbus exceptions (01–03) are not retried. Interval is a sleep after a poll, not a fixed-rate schedule. A successful six-request sample takes at least about 10 seconds.
+
+For intermittent read errors, run `./toon-ecoflow --host MASTER_IPV4 --once --verbose`. This logs each register, attempt and transport/protocol failure to stderr, while keeping JSON on stdout. If the device needs more recovery time, add `--request-gap-ms 4000` (range 0–10000). The delay is a conservative compatibility measure, not a verified fix for every firmware. Other simultaneous Modbus clients may also affect reliability.
 
 The default preview is RAM-only and has no BoxTalk connection. Adjusted energy starts at zero at the first complete sample in each process. No production logger, app, configuration or energy counter is changed.
 
