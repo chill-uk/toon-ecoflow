@@ -8,7 +8,7 @@ out="$root/dist/toon1"
 mkdir -p "$out"
 # Do not leave a stale apparently successful executable after a failed build.
 rm -f "$out/toon-ecoflow" "$out/SHA256SUMS" "$out/abi.txt"
-image='php@sha256:a089cca89fc945c4a3fcbf425484985e1f121b06473bb1ae1e3afa3671f346'
+image='php@sha256:a089cca89fc945c4a3fcbf425484985e1f121b06473bb1ae1f1e3afa3671f346'
 docker pull --platform linux/arm/v5 "$image"
 docker run --rm --platform linux/arm/v5 --network none --read-only \
     --cap-drop ALL --security-opt no-new-privileges \
