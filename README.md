@@ -1,0 +1,53 @@
+# toon-ecoflow
+
+Experimental standalone, read-only EcoFlow STREAM Modbus TCP telemetry for rooted Toon thermostats. Not yet a production integration. No Python, netcat, cloud API, MQTT or external runtime dependencies on Toon. The current development milestone is a Linux C CLI, not an installed Toon app.
+
+## Why native?
+
+The earlier [Solar Panel plugin](https://github.com/chill-uk/solarpanel-plugins) calls the Solar Panel application to publish history. On rooted Toon 1, an independent virtual BoxTalk electricity meter successfully fed a new RRD logger automatically, with no direct database injection. A second experiment showed that RRD accepts decreasing raw counters, so reset protection remains necessary.
+
+## Build and preview (Linux)
+
+```sh
+make test
+./toon-ecoflow --host MASTER_IPV4 --once
+./toon-ecoflow --host MASTER_IPV4 --interval 30
+```
+
+Replace MASTER_IPV4 with your STREAM system master's address. Default Modbus port 502, unit 1. Polling is sequential and bounded, with one retry for failed reads. Interval is a sleep after a poll, not a fixed-rate schedule.
+
+The default preview is RAM-only and has no BoxTalk connection. Adjusted energy starts at zero at the first complete sample in each process. No production logger, app, configuration or energy counter is changed.
+
+## Register contract
+
+FC03 holding registers; zero-based wire addresses, high word first.
+
+| Address | Count | Meaning |
+|---|---:|---|
+| 0xAC41 | 3 | Member count, master flag, online count |
+| 0xAC45 | 2 | Group ID (uint32) |
+| 0x9E4B | 2 | System PV power (float32 W) |
+| 0xA511 | 2 | System cumulative solar energy (float32 kWh) |
+
+References: [working Solar Panel plugin](https://github.com/chill-uk/solarpanel-plugins/tree/feature/ecoflow-stream-modbus) and [EcoFlow official HA integration](https://github.com/ecoflow-oasis-official/ha-ecoflow-official). These four register mappings have been exercised through the previous plugin on a five-device STREAM group with AC 5000 master. Per-model and additional battery registers are not yet independently verified. Read one group master, never sum individual group members. Read topology and group ID before and after the power/energy pair; hold counter if group or member count changes, if members are offline, or readings are suspect.
+
+## Optional checkpoint and experimental publication
+
+```sh
+./toon-ecoflow --host MASTER_IPV4 --state /tmp/toon-ecoflow-demo.state --init --once
+./toon-ecoflow --host MASTER_IPV4 --state /tmp/toon-ecoflow-demo.state
+```
+
+Use a dedicated state path; never use the Solar Panel plugin's existing files. Missing/corrupt state fails closed unless explicitly initialized. Checkpoint at baseline, confirmed reset, then at most once per five minutes of changed generation. Stable counter changes can be recovered from the raw EcoFlow counter across restarts. A reset during downtime or a crash before confirming a reset can require manual reconciliation and can lose unobserved energy; nothing silently guesses the missing generation. A low counter must be observed repeatedly with positive generation before confirmation; ambiguous drops are held. Pending reset evidence is RAM-only. A checkpoint uses atomic rename plus file and directory fsync; no writes to RRD files.
+
+The **developer-only** `--publish-test` flag requires a state file and publishes only the durable cumulative counter to the previously tested dedicated virtual device UUID ending e2. This is intentionally restricted to the scratch logger created manually during development. Do not use concurrently with another test publisher. The test archive already contains synthetic measurements; never use it for production statistics. It may show discontinuities when switching experiments. No existing P1 or solar logger binding is modified. Publication reports transport submission, not RRD acceptance. The five-minute durable checkpoint cadence intentionally delays experimental publication of advancing energy, to avoid a rollback after process restart. Live PV power is printed to stdout; not yet published on BoxTalk.
+
+## Compatibility and status
+
+- Native Linux build and mock FC03 tests; no device access in CI.
+- Toon 1 target: ARMv5TE soft-float, glibc 2.21, kernel 2.6.36.
+- Toon 2 target: ARMv7, ABI must be verified separately.
+- No ARM binary released yet. A modern arm-linux-gnueabi build alone is insufficient: use an old-kernel-compatible toolchain/sysroot, verify ELF interpreter, architecture, glibc symbol versions and minimum kernel, then smoke-test on device. See [FreeToon's toolchain notes](https://github.com/Ierlandfan/freetoon-lvgl/blob/main/scripts/setup-toolchains.sh) for context.
+- Next: verified ARM build, controlled on-device preview, persistent BoxTalk reconnect tests, power and battery register verification, native solar logger migration, QML tiles and rollback-aware installer.
+
+BoxTalk protocol reference: [FreeToon P1Bridge](https://github.com/Ierlandfan/freetoon-lvgl/blob/main/p1bridge/p1bridge.c) (MIT, copyright 2026 Ierlandfan) and independent on-device testing. This implementation uses only unique experimental UUIDs and the demonstrated NUL-framed discovery/notification protocol; it never invokes SetRrdDeviceUuid.
