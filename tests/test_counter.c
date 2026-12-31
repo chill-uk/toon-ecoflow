@@ -61,7 +61,7 @@ int main(void){
      * Socketpair avoids ever connecting to a real Toon hub. */
     int peer[2];assert(socketpair(AF_UNIX,SOCK_STREAM,0,peer)==0);
     assert(fcntl(peer[0],F_SETFL,O_NONBLOCK)==0);
-    assert(bxt_publish(&peer[0],46,128.6)==0);
+    assert(bxt_publish(&peer[0],46,128.6,0)==0);
     assert(shutdown(peer[0],SHUT_WR)==0);
     char frames[4096];size_t used=0;ssize_t n;
     while((n=read(peer[1],frames+used,sizeof frames-used))>0)used+=(size_t)n;
@@ -72,6 +72,38 @@ int main(void){
     assert(strstr(f,DEV)&&strstr(f,"<CurrentElectricityQuantity>46</CurrentElectricityQuantity>"));
     f+=strlen(f)+1;
     assert(strstr(f,POWER_DEV)&&strstr(f,"<CurrentElectricityFlow>129</CurrentElectricityFlow>"));
+    f+=strlen(f)+1;assert(f==frames+used);
+    close(peer[0]);close(peer[1]);
+    /* Fail closed if old Solar Panel is installed but unconfigured/enabled. */
+    char legacy[]="/tmp/ecoflow-legacy.XXXXXX";fd=mkstemp(legacy);assert(fd>=0);close(fd);
+    assert(!legacy_disabled(legacy,legacy));
+    FILE *setting=fopen(legacy,"w");assert(setting);
+    fputs("{\"enablePolling\":\"Yes\"}",setting);fclose(setting);
+    assert(!legacy_disabled(legacy,legacy));
+    setting=fopen(legacy,"w");assert(setting);
+    fputs("{\"enablePolling\" : \"No\"}",setting);fclose(setting);
+    assert(legacy_disabled(legacy,legacy));
+    setting=fopen(legacy,"w");assert(setting);
+    fputs("{\"enablePolling\":\"No\",\"enablePolling\":\"Yes\"}",setting);fclose(setting);
+    assert(!legacy_disabled(legacy,legacy));
+    unlink(legacy);assert(legacy_disabled(legacy,legacy));
+    /* Dedicated identities, offset arithmetic, and no native binding action. */
+    int64_t native_total=0;
+    assert(native_quantity(46,1000,&native_total)==0&&native_total==1046);
+    assert(native_quantity(46,-45,&native_total)==0&&native_total==1);
+    assert(native_quantity(46,-47,&native_total)<0);
+    assert(native_quantity(MAX_WH,1,&native_total)<0);
+    assert(socketpair(AF_UNIX,SOCK_STREAM,0,peer)==0);
+    assert(fcntl(peer[0],F_SETFL,O_NONBLOCK)==0);
+    assert(bxt_publish(&peer[0],1046,128.6,1)==0);
+    assert(shutdown(peer[0],SHUT_WR)==0);
+    used=0;while((n=read(peer[1],frames+used,sizeof frames-used))>0)used+=(size_t)n;
+    assert(n==0&&used>0&&used<sizeof frames&&frames[used-1]==0);
+    f=frames;
+    assert(strstr(f,NATIVE_ROOT)&&strstr(f,NATIVE_QUANTITY)&&strstr(f,NATIVE_POWER));
+    assert(!strstr(f,ROOT)&&!strstr(f,DEV)&&!strstr(f,"hdrv_p1")&&!strstr(f,"SetRrdDeviceUuid"));
+    f+=strlen(f)+1;assert(strstr(f,NATIVE_QUANTITY)&&strstr(f,">1046<"));
+    f+=strlen(f)+1;assert(strstr(f,NATIVE_POWER)&&strstr(f,">129<"));
     f+=strlen(f)+1;assert(f==frames+used);
     close(peer[0]);close(peer[1]);
     /* Read-only audit: only complete NUL-framed P1 discoveries are printed.
