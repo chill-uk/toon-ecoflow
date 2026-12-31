@@ -12,8 +12,6 @@ Tile {
         model: app.telemetry
         dim: screenStateController.dimmedColors
     }
-    MouseArea {
-        anchors.fill: parent
-        onClicked: stage.openFullscreen(app.overviewUrl)
-    }
+    // Let the native Tile handle short taps and long-press removal.
+    onClicked: stage.openFullscreen(app.overviewUrl)
 }

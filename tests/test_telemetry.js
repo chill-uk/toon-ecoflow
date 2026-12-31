@@ -122,3 +122,62 @@ assert.equal(u.serviceReady,false);
 assert.equal(u.canSave,false);
 assert.equal(decode({...d,result:"error",status:"unconfigured"}).status,"Set up in Settings");
 console.log("Settings edit, first setup, validation and confirmation tests passed");
+
+// Native Tile owns pointer handling, including press-and-hold to remove.
+// Guard against adding a second pointer handler to the shared tile or card.
+// This is a source-level regression check, not a Qt gesture simulation.
+const tileQml = fs.readFileSync("app/ecoFlow/EcoFlowMetricTile.qml", "utf8");
+const cardQml = fs.readFileSync("app/ecoFlow/EcoFlowMetricCard.qml", "utf8");
+assert.match(tileQml, /\bTile\s*\{/);
+assert.match(tileQml, /onClicked:\s*stage\.openFullscreen\(app\.overviewUrl\)/);
+for (const qml of [tileQml, cardQml]) {
+    assert.doesNotMatch(qml, /\b(?:MouseArea|TapHandler|PointerHandler|MultiPointTouchArea)\s*\{/);
+}
+const appQml = fs.readFileSync("app/ecoFlow/EcoFlowApp.qml", "utf8");
+for (const [file, metric] of [["Soc","soc"],["Energy","energy"],["Power","power"],["Solar","solar"],["SolarToday","today"]]) {
+    const name = "EcoFlow" + file + "Tile.qml";
+    assert.ok(appQml.includes('registerMetric("' + name + '"'));
+    assert.match(fs.readFileSync("app/ecoFlow/" + name, "utf8"),
+                 new RegExp('EcoFlowMetricTile\\s*\\{\\s*metric:\\s*"' + metric + '"'));
+}
+console.log("Native tile input ownership and legacy widget registration checks passed");
+
+
+// Exercise actual registration functions, including the metadata delivered
+// to the firmware's fixed-width, resource-backed thumbnail component.
+const registered = [];
+const pickerContext = {
+    registry: {registerWidget: (...args) => registered.push(args)},
+    Qt: {resolvedUrl: name => "file:///qmf/qml/apps/ecoFlow/" + name},
+    root: {}, overviewUrl: "EcoFlowOverview.qml", settingsFrameUrl: "EcoFlowSettingsFrame.qml"
+};
+vm.createContext(pickerContext);
+for (const name of ["init", "registerMetric"]) {
+    const start = appQml.indexOf("    function " + name + "(");
+    const end = appQml.indexOf("\n    }", start);
+    assert.ok(start >= 0 && end > start);
+    vm.runInContext(appQml.slice(start, end + 6), pickerContext);
+}
+pickerContext.init();
+const expectedPicker = [
+    ["EcoFlowSocTile.qml", "Battery %", "qrc:/tsc/solarPanel_bars.png"],
+    ["EcoFlowEnergyTile.qml", "Stored", "qrc:/tsc/solarPanel_kwh.png"],
+    ["EcoFlowPowerTile.qml", "Battery W", "qrc:/apps/statusUsage/drawables/tile_elec_thumb.svg"],
+    ["EcoFlowSolarTile.qml", "Solar W", "qrc:/tsc/solarPanel_now.png"],
+    ["EcoFlowSolarTodayTile.qml", "Solar day", "qrc:/tsc/solarPanel_graph0.png"]
+];
+const pickerTiles = registered.filter(args => args[0] === "tile");
+assert.equal(pickerTiles.length, expectedPicker.length);
+for (const [i, [file, label, icon]] of expectedPicker.entries()) {
+    const [, url, owner, instance, meta] = pickerTiles[i];
+    assert.equal(url, pickerContext.Qt.resolvedUrl(file));
+    assert.equal(owner, pickerContext.root);
+    assert.equal(instance, null);
+    assert.equal(meta.thumbLabel, label);
+    assert.ok(meta.thumbLabel.length <= 9);
+    assert.equal(meta.thumbIcon, icon);
+    assert.equal(meta.thumbIconVAlignment, "center");
+    assert.equal(meta.thumbCategory, "general");
+}
+assert.equal(new Set(pickerTiles.map(args => args[4].thumbLabel)).size, expectedPicker.length);
+console.log("Compact picker labels, resource thumbnails and stable tile URLs passed");

@@ -60,7 +60,7 @@ The 0.1.0 installer and automatic boot launch were verified on Toon 1. The nativ
 development package, not a ToonStore release. Existing Solar Panel integration
 may coexist, but avoid running duplicate native snapshot publishers.
 
-### Upgrade from 0.1.0, 0.2.0, 0.2.1, 0.2.2 or 0.2.3 to 0.2.4
+### Upgrade from 0.1.0 through 0.2.4 to 0.2.5
 
 Stop the installed service, copy and extract the rebuilt package, and run
 the installer with the explicit upgrade flag (the saved host is reused):
@@ -72,7 +72,7 @@ sh install.sh --upgrade
 
 Do not pass --state-from on upgrades. The old QML directory remains installed
 but inactive, and the old driver, init script, host and checkpoint are backed
-up in /mnt/data/tsc/toon-ecoflow/backup-0.1.0/, backup-0.2.0/, backup-0.2.1/, backup-0.2.2/ or backup-0.2.3/. The live persistent checkpoint
+up in /mnt/data/tsc/toon-ecoflow/backup-0.1.0/, backup-0.2.0/, backup-0.2.1/, backup-0.2.2/, backup-0.2.3/ or backup-0.2.4/. The daily checkpoint, if present, is also backed up. The live persistent checkpoint
 is retained, not restored from the backup. Reboot after installation to load
 the new QML. Only the known shipped service scripts are eligible for automatic replacement when they differ from the current service.
 
@@ -240,6 +240,15 @@ Run `sh scripts/build-toon1.sh` on a Docker host with ARM Linux emulation enable
 
 The script enforces the ARM EABI/loader, soft-float, glibc version and Linux ABI note, runs counter tests under ARM emulation, strips the binary and writes `dist/toon1/` containing the executable, checksum and ABI report. GitHub Actions uploads those files and the offline installer archive only if the build passes. These are experimental test artifacts, not a production release. ARM emulation uses the host kernel and cannot demonstrate compatibility with the actual old Toon kernel or firmware libc builds. On-device preview remains mandatory.
 
+
+### 0.2.5 native tile removal and picker compatibility
+
+- Short taps use the inherited Tile click signal to open the existing overview.
+- Press and hold a home tile for about one second, then choose Toon's native remove button. This removes only the selected tile instance, not the app or its history.
+- The previous full-size MouseArea consumed the native long-press gesture. Widget URLs, telemetry and RRD configuration are unchanged.
+- The Toon 1 picker allocates 88 logical pixels for an unwrapped label and loads thumbnails via its scaled image provider. Local PNG URLs did not render there on firmware 6.1.8. The picker now uses short labels and existing Toon/TSC resource URLs, while the actual tiles retain the packaged EcoFlow PNGs. The legacy stored-energy tile remains selectable as "Stored".
+- No firmware resource bundles are modified. Picker resource availability on other firmware/TSC versions is not yet verified.
+- Device validation pending: demonstrate short taps and native removal on Toon 1, re-add a removed tile, verify all five thumbnails and compact labels render without overlap.
 
 ### 0.2.4 dashboard and daily energy
 

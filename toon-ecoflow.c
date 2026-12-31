@@ -425,7 +425,7 @@ static int ram_path(const char *p){
 static int same_path(const char *a,const char *b){return a&&b&&!strcmp(a,b);}
 static void usage(void){fprintf(stderr,"Usage: toon-ecoflow (--host IPv4 | --host-file PATH) [--port 502] [--unit 1] [--interval 30] [--request-gap-ms 2000] [--verbose] [--battery] [--snapshot PATH] [--once] [--state PATH [--init]] [--daily-zone ZONE] [--publish-test] [--host-file PATH --host-request PATH --settings PATH] [--log PATH] [--startup-delay SEC]\n");}
 int main(int argc,char **argv){
-    if(argc==2 && !strcmp(argv[1],"--version")){puts("toon-ecoflow 0.2.4");return 0;}
+    if(argc==2 && !strcmp(argv[1],"--version")){puts("toon-ecoflow 0.2.5");return 0;}
     const char *ip=NULL,*path=NULL,*snapshot=NULL,*hostfile=NULL,*request=NULL,*settings=NULL,*log=NULL,*zone=NULL;unsigned port=502,unit=1,interval=30,delay=0;int once=0,init=0,pub=0,battery=0,lock=-1,fd=-1,rc=0;
     for(int i=1;i<argc;i++){
         const char *a=argv[i];

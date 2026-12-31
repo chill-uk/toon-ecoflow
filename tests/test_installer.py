@@ -118,7 +118,9 @@ with tempfile.TemporaryDirectory() as tmp:
         with (pkg / "SHA256SUMS").open("w") as f:
             subprocess.run(["sha256sum", *files], cwd=pkg, stdout=f, check=True)
         # All previous versions can upgrade directly, with state preserved.
-        for version in ("0.1.0", "0.2.0", "0.2.1", "0.2.2", "0.2.3"):
+        daily = base / "counter.state.daily"
+        daily.write_text("test daily checkpoint\n")
+        for version in ("0.1.0", "0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4"):
             previous = apps / ("ecoFlow-" + version)
             shutil.copytree(target, previous)
             (previous / "version.txt").write_text(version + "\n")
@@ -133,6 +135,8 @@ with tempfile.TemporaryDirectory() as tmp:
             assert (base / ("backup-" + version) / "counter.state").read_text() == checkpoint
             assert (base / ("backup-" + version) / "toon-ecoflow.init").exists()
             assert (base / "counter.state").read_text() == checkpoint
+            assert daily.read_text() == "test daily checkpoint\n"
+            assert (base / ("backup-" + version) / "counter.state.daily").read_bytes() == daily.read_bytes()
             run(str(init), "stop")
         run(*nohost, "--host", "192.168.1.129", expected=1)
         (base / "counter.state").unlink()

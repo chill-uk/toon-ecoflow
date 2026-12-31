@@ -44,12 +44,13 @@ if [ -e "$link" ] || [ -L "$link" ]; then
             "$APPS/ecoFlow-0.2.1") previous_version=0.2.1;;
             "$APPS/ecoFlow-0.2.2") previous_version=0.2.2;;
             "$APPS/ecoFlow-0.2.3") previous_version=0.2.3;;
+            "$APPS/ecoFlow-0.2.4") previous_version=0.2.4;;
             *) die "Unsupported existing EcoFlow app version.";;
         esac
         [ "$upgrade" = yes ] && [ -d "$oldtarget" ] && [ ! -L "$oldtarget" ] &&
             [ -f "$oldtarget/version.txt" ] && [ "$(cat "$oldtarget/version.txt")" = "$previous_version" ] &&
             [ -s "$BASE/counter.state" ] && [ -x "$BASE/toon-ecoflow" ] &&
-            [ -f "$INIT" ] || die "Explicit --upgrade from an intact 0.1.0, 0.2.0, 0.2.1, 0.2.2 or 0.2.3 installation required."
+            [ -f "$INIT" ] || die "Explicit --upgrade from an intact 0.1.0, 0.2.0, 0.2.1, 0.2.2, 0.2.3 or 0.2.4 installation required."
     fi
 fi
 if [ -e "$target" ] || [ -L "$target" ]; then
@@ -129,6 +130,9 @@ if [ -n "$previous_version" ]; then
     [ ! -e "$backup" ] || die "Previous upgrade backup exists; review before retrying."
     mkdir "$backup"
     cp -p "$BASE/toon-ecoflow" "$BASE/host" "$BASE/counter.state" "$backup/"
+    if [ -f "$BASE/counter.state.daily" ]; then
+        cp -p "$BASE/counter.state.daily" "$backup/"
+    fi
     cp -p "$INIT" "$backup/toon-ecoflow.init"
 fi
 if [ "$existing" = no ]; then
