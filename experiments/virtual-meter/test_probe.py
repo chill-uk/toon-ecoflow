@@ -29,7 +29,7 @@ class ProbeTest(unittest.TestCase):
         cls.config = pathlib.Path(cls.tmp.name) / "config.xml"
         cls.legacy = pathlib.Path(cls.tmp.name) / "legacy.json"
         cls.legacy_app = pathlib.Path(cls.tmp.name) / "legacy-app"
-        subprocess.run(["cc", "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
+        subprocess.run(["cc", "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror", "-DDIAGNOSTIC_STEP_MS=1000",
                         f'-DSNAPSHOT_PATH="{cls.snapshot}"', f'-DSTATE_PATH="{cls.state}"',
                         f'-DP1_PATH="{cls.config}"', f'-DLEGACY_SETTINGS="{cls.legacy}"',
                         f'-DLEGACY_APP="{cls.legacy_app}"', "-o", cls.bin,
@@ -52,8 +52,11 @@ class ProbeTest(unittest.TestCase):
         return server
 
     def launch(self, mode="--live-registration"):
-        p = subprocess.Popen([self.bin, mode,
-                              "--ack-persistent-device", "10"],
+        args = [self.bin, mode, "--ack-persistent-device", "10"]
+        if mode == "--live-synthetic-meter":
+            args[-1] = "30"
+            args += ["--ack-native-baseline-wh", "1674"]
+        p = subprocess.Popen(args,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(lambda: p.kill() if p.poll() is None else None)
         return p
@@ -144,11 +147,17 @@ class ProbeTest(unittest.TestCase):
                                (device(PARENT, 64) if solar else "")+"</Config>")
 
     def assignment_dialogue(self, fail=False, bad_disk=False, unexpected=False, assigned=False,
-                            async_meter=False, invalid_sample=False, changed_after=False):
-        self.fixture()
+                            async_meter=False, invalid_sample=False, changed_after=False,
+                            synthetic=False, production_resumes=False):
+        sample = self.fixture()
+        if synthetic:
+            sample["pvPowerW"] = 0
+            self.snapshot.write_text(json.dumps(sample, separators=(",", ":")))
+            original_state = self.state.read_bytes()
+            original_snapshot = self.snapshot.read_bytes()
         self.assignment_config()
         server = self.hub()
-        p = self.launch("--live-meter-get" if async_meter else "--live-solar-assignment")
+        p = self.launch("--live-synthetic-meter" if synthetic else "--live-meter-get" if async_meter else "--live-solar-assignment")
         with server.accept()[0] as client, client.makefile("rb") as stream:
             client.settimeout(8)
             self.assertEqual(self.read_frame(stream).get("nts"), "ssdp:connect")
@@ -165,7 +174,11 @@ class ProbeTest(unittest.TestCase):
                     client.sendall((f'<query class="invoke" uuid="{DRIVER}" destuuid="{dest}" serviceid="{SERVICE}{svc}" requestid="q1">'
                         f'<u:QueryStateVariable xmlns:u="{NS}{svc}:1"><varName>CurrentElectricity{key}</varName>'
                         '<requestId>q1</requestId><timeout>10</timeout></u:QueryStateVariable></query>\0').encode())
-                    self.assertEqual(self.read_frame(stream).tag, "query")
+                    response = self.read_frame(stream)
+                    self.assertEqual(response.tag, "query")
+                    if synthetic:
+                        self.assertEqual(response[0].findtext("CurrentElectricity"+key),
+                                         "1674" if dest == EXPORT and key == "Quantity" else "0.000" if key == "Flow" else "0")
             def reply(op, inner):
                 client.sendall((f'<action class="response" uuid="{DRIVER}" destuuid="{ROOT}" serviceid="{SERVICE}default">'
                     f'<u:{op}Response xmlns:u="{NS}default:1">{inner}</u:{op}Response></action>\0').encode())
@@ -203,7 +216,30 @@ class ProbeTest(unittest.TestCase):
                 self.assertEqual(notify.get("serviceid"), SERVICE+"Electricity"+key+"Meter")
                 self.assertIsNone(notify.get("destuuid"))
                 self.assertEqual(notify.findtext("CurrentElectricity"+key), value)
-            if async_meter:
+            if synthetic:
+                notification(EXPORT, "Quantity", "1674")
+                client.sendall(meter(EXPORT, 2))
+                notification(EXPORT, "Flow", "5.000")
+                notification(PARENT, "Flow", "0.000")
+                if production_resumes:
+                    sample["pvPowerW"] = 6
+                    self.snapshot.write_text(json.dumps(sample, separators=(",", ":")))
+                    self.assertEqual(self.read_frame(stream).get("nts"), "ssdp:byebye")
+                    stdout, stderr = p.communicate(timeout=6)
+                    self.assertNotEqual(p.returncode, 0)
+                    self.assertNotIn(b"DIAGNOSTIC STEP sent", stdout)
+                    self.assertIn(b"real solar/topology/counter changed", stderr)
+                    self.assertEqual(self.state.read_bytes(), original_state)
+                    return
+                # One timed step after a genuine MeterGet baseline, even if
+                # the driver's next quantity request is many minutes away.
+                notification(EXPORT, "Quantity", "1675")
+                for _ in range(2):
+                    client.sendall(meter(EXPORT, 0))
+                    notification(EXPORT, "Quantity", "1675")
+                self.assertEqual(self.state.read_bytes(), original_state)
+                self.assertEqual(self.snapshot.read_bytes(), original_snapshot)
+            elif async_meter:
                 notification(EXPORT, "Quantity", "84")
                 # Repeated, unsupported or forged actions cannot generate
                 # an acknowledgement or a report. A valid action is a marker.
@@ -244,6 +280,28 @@ class ProbeTest(unittest.TestCase):
             stdout, stderr = p.communicate(timeout=6)
             self.assertEqual(p.returncode, 0, (stdout, stderr))
             self.assertIn(b"VERIFIED:", stdout)
+            if synthetic:
+                self.assertEqual(stdout.count(b"DIAGNOSTIC STEP sent"), 1)
+                self.assertIn(b"DIAGNOSTIC complete=1", stdout)
+
+    def test_synthetic_meter_single_step(self):
+        self.assignment_dialogue(async_meter=True, synthetic=True)
+
+    def test_synthetic_meter_refuses_resumed_solar(self):
+        self.assignment_dialogue(async_meter=True, synthetic=True, production_resumes=True)
+
+    def test_synthetic_meter_requires_explicit_baseline_and_darkness(self):
+        self.fixture()
+        self.assignment_config()
+        for args in [[], ["--ack-native-baseline-wh", "-1"],
+                     ["--ack-native-baseline-wh", "2147483647"],
+                     ["--ack-native-baseline-wh", "1674junk"]]:
+            p = subprocess.run([self.bin, "--live-synthetic-meter", "--ack-persistent-device", "30"]+args, capture_output=True)
+            self.assertEqual(p.returncode, 2)
+        p = subprocess.run([self.bin, "--live-synthetic-meter", "--ack-persistent-device", "30",
+                            "--ack-native-baseline-wh", "1674"], capture_output=True)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn(b"real solar/topology/counter changed", p.stderr)
 
     def test_async_meter_get(self):
         self.assignment_dialogue(async_meter=True)

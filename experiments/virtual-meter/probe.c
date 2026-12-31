@@ -296,11 +296,38 @@ static int meter_notify(int fd,unsigned request,const struct meter_sample *sampl
     }
     fflush(stdout);return 0;
 }
-static int live(unsigned seconds,int measurements,int assign,int async_meter){
+#ifndef DIAGNOSTIC_STEP_MS
+#define DIAGNOSTIC_STEP_MS 10000
+#endif
+/* Synthetic readings are an in-memory wire-only override. Never replace
+ * the real sample used for freshness, topology or monotonicity checks. */
+static int diagnostic_ok(const struct meter_sample *initial,const struct meter_sample *actual){
+    if(actual->watts!=0.0||actual->wh!=initial->wh||actual->resets!=initial->resets||
+       !sample_follows(initial,actual)){
+        fprintf(stderr,"DIAGNOSTIC refused: real solar/topology/counter changed\n");return 0;
+    }
+    return 1;
+}
+static struct meter_sample diagnostic_wire(const struct meter_sample *actual,int64_t baseline,int verified,int stepped){
+    struct meter_sample wire=*actual;
+    wire.wh=baseline+stepped;
+    wire.watts=verified?5.0:0.0;
+    return wire;
+}
+static int live(unsigned seconds,int measurements,int assign,int async_meter,int64_t diagnostic_base){
     struct assignment a={{0},0,0};
     if(assign&&!assignment_disk(&a,1))return 1;
     struct meter_sample sample={0,0,0,0,0,0.0};
     if(measurements&&(!unassigned()||load_sample(&sample)))return 1;
+    const int diagnostic=diagnostic_base>=0;
+    const struct meter_sample initial=sample;
+    int64_t step_at=0;
+    int stepped=0;
+    if(diagnostic){
+        if(!diagnostic_ok(&initial,&sample))return 1;
+        printf("DIAGNOSTIC: synthetic export only; operator-verified native baseline=%"PRId64" Wh; one +1 Wh step; actual=%"PRId64" Wh\n",diagnostic_base,sample.wh);
+        fflush(stdout);
+    }
     char host[100],driver[128],msg[1024],response[1024],chunk[2048];
     if(gethostname(host,sizeof host)||!memchr(host,0,sizeof host)||!safe_id(host))return 1;
     snprintf(driver,sizeof driver,"%s:hdrv_p1",host);
@@ -328,13 +355,29 @@ static int live(unsigned seconds,int measurements,int assign,int async_meter){
         if(assign&&a.phase>0&&a.phase<4&&t>=control_deadline){
             fprintf(stderr,"Assignment response timed out; inspect actual sensor configuration\n");goto done;
         }
-        if(async_meter&&a.phase==4&&pending){
+        if(async_meter&&a.phase==4&&(pending||(diagnostic&&step_at&&!stepped&&t>=step_at))){
+            unsigned report=pending;
+            int advance=diagnostic&&step_at&&!stepped&&t>=step_at;
+            if(advance)report|=METER_EXPORT_WH;
             struct meter_sample next={0,0,0,0,0,0.0};
             if(!assignment_disk(&a,0)||load_sample(&next)||!sample_follows(&sample,&next)){
                 fprintf(stderr,"MeterGet completion refused: sample or configuration changed\n");goto done;
             }
             sample=next;
-            if(meter_notify(fd,pending,&sample))goto done;
+            if(diagnostic&&!diagnostic_ok(&initial,&sample))goto done;
+            struct meter_sample wire=sample;
+            if(diagnostic)wire=diagnostic_wire(&sample,diagnostic_base,1,stepped||advance);
+            if(meter_notify(fd,report,&wire))goto done;
+            if(diagnostic&&(report&METER_EXPORT_WH)){
+                if(advance){
+                    stepped=1;
+                    printf("DIAGNOSTIC STEP sent: %"PRId64" Wh (single increment)\n",wire.wh);
+                }else if(!step_at){
+                    step_at=now_ms()+DIAGNOSTIC_STEP_MS;
+                    printf("DIAGNOSTIC BASELINE sent: %"PRId64" Wh\n",wire.wh);
+                }
+                fflush(stdout);
+            }
             pending=0;completed++;
         }
         if(assign&&!async_meter&&a.phase==4&&t>=notify_at){
@@ -352,6 +395,7 @@ static int live(unsigned seconds,int measurements,int assign,int async_meter){
         }
         if(!announced&&t>=until){
             if(measurements&&(!unassigned()||load_sample(&sample)))goto done;
+            if(diagnostic&&!diagnostic_ok(&initial,&sample))goto done;
             if(transmit(fd,alive))goto done;
             announced=1;puts(async_meter?"ANNOUNCED: measured queries and guarded asynchronous MeterGet":measurements?"ANNOUNCED: measured query replies only":"ANNOUNCED: registration-only; no energy samples");fflush(stdout);
         }
@@ -390,7 +434,10 @@ static int live(unsigned seconds,int measurements,int assign,int async_meter){
                         fprintf(stderr,"Measurement unavailable or changed identity; ending trial\n");goto done;
                     }
                     sample=next;
-                    result=respond(xml,driver,response,sizeof response,&sample,NULL);
+                    if(diagnostic&&!diagnostic_ok(&initial,&sample))goto done;
+                    struct meter_sample wire=sample;
+                    if(diagnostic)wire=diagnostic_wire(&sample,diagnostic_base,a.phase==4,stepped);
+                    result=respond(xml,driver,response,sizeof response,&wire,NULL);
                 }
                 if(strstr(xml,PARENT)||strstr(xml,EXPORT)){
                     /* Only record bounded traffic involving the lab IDs. */
@@ -427,8 +474,9 @@ static int live(unsigned seconds,int measurements,int assign,int async_meter){
             used=0;
         }
     }
-    rc=announced&&replies>0&&(!assign||a.phase==4)&&(!async_meter||completed>0)?0:1;
+    rc=announced&&replies>0&&(!assign||a.phase==4)&&(!async_meter||completed>0)&&(!diagnostic||stepped)?0:1;
 done:
+    if(diagnostic)printf("DIAGNOSTIC complete=%d (send only, native acceptance unverified)\n",stepped);
     if(async_meter)printf("METER completed batches=%u pending=%u\n",completed,pending);
     if(assign)printf("ASSIGNMENT phase=%d (4=verified live; no automatic rollback)\n",a.phase);
     if(announced){
@@ -489,13 +537,21 @@ int main(int argc,char **argv){
         printf("Fresh sample: %.3f W, durable %"PRId64" Wh (no network)\n",sample.watts,sample.wh);
         return 0;
     }
-    if(argc!=4||(strcmp(argv[1],"--live-registration")&&strcmp(argv[1],"--live-measurements")&&strcmp(argv[1],"--live-solar-assignment")&&strcmp(argv[1],"--live-meter-get"))||strcmp(argv[2],"--ack-persistent-device")){
-        fprintf(stderr,"Usage: %s --self-test | --check-snapshot | --live-registration/--live-measurements/--live-solar-assignment/--live-meter-get --ack-persistent-device SECONDS (10-120)\n",argv[0]);return 2;
+    int diagnostic=argc>1&&!strcmp(argv[1],"--live-synthetic-meter");
+    int64_t diagnostic_base=-1;
+    if(diagnostic&&argc==6&&!strcmp(argv[4],"--ack-native-baseline-wh")){
+        const char *b=argv[5];
+        if(!number(&b,WH_LIMIT-1,&diagnostic_base)||*b)return 2;
+    }
+    if((diagnostic?(argc!=6||diagnostic_base<0):(argc!=4||
+       (strcmp(argv[1],"--live-registration")&&strcmp(argv[1],"--live-measurements")&&strcmp(argv[1],"--live-solar-assignment")&&strcmp(argv[1],"--live-meter-get"))))||strcmp(argv[2],"--ack-persistent-device")){
+        fprintf(stderr,"Usage: %s --self-test | --check-snapshot | --live-registration/--live-measurements/--live-solar-assignment/--live-meter-get --ack-persistent-device SECONDS (10-120)\n"
+          "       %s --live-synthetic-meter --ack-persistent-device SECONDS (30-120) --ack-native-baseline-wh WH\n",argv[0],argv[0]);return 2;
     }
     char *end;long seconds=strtol(argv[3],&end,10);
-    if(!*argv[3]||*end||seconds<10||seconds>120)return 2;
+    if(!*argv[3]||*end||seconds<(diagnostic?30:10)||seconds>120)return 2;
     signal(SIGINT,halt);signal(SIGTERM,halt);signal(SIGPIPE,SIG_IGN);
-    int async_meter=!strcmp(argv[1],"--live-meter-get");
+    int async_meter=diagnostic||!strcmp(argv[1],"--live-meter-get");
     return live((unsigned)seconds,strcmp(argv[1],"--live-registration")!=0,
-                async_meter||!strcmp(argv[1],"--live-solar-assignment"),async_meter);
+                async_meter||!strcmp(argv[1],"--live-solar-assignment"),async_meter,diagnostic_base);
 }

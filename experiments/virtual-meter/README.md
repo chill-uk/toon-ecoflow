@@ -300,3 +300,58 @@ data reload, and physical assignment and sample failure guards. The
 macOS feature macro is enabled before any system header, with an
 MSG_NOSIGNAL fallback when SIGPIPE is ignored. Real ARM/Darwin builds
 and native solar API/RRD acceptance must be validated separately.
+
+### Night-time synthetic diagnostic (explicit opt-in only)
+
+The live asynchronous trial on Toon 1 reached assignment phase 4 and
+completed four MeterGet batches. The native `elec_solar_flow` archive
+recorded 0 W during the trial, but the quantity archives still returned
+null. The saved solar output device afterward exposed only
+ElectricityFlowMeter, although the quantity loggers still targeted it.
+The legacy `solar.html` file was stale and is not a native acceptance check.
+
+For further diagnosis in darkness, a separate `--live-synthetic-meter`
+mode reuses the guarded async handshake. It requires a fresh, complete
+real snapshot reporting exactly zero PV watts, and an explicit
+operator-confirmed native cumulative baseline in integer Wh. Before
+phase 4, initialization queries return zero power and the supplied
+export baseline, never a synthetic increment. After phase 4, flow
+reports use 5 W export and zero virtual import. The first export
+quantity MeterGet completes with the supplied baseline; ten seconds
+later the probe sends exactly one additional export quantity
+notification at baseline + 1 Wh (even if no second request has arrived).
+Subsequent replies remain at that value. That deliberate diagnostic
+step is not an integration of the 5 W test power over time.
+If no baseline MeterGet or step is sent, the mode exits unsuccessfully.
+A fresh valid real sample and unchanged physical assignment are
+required on every measurement send; actual generation, durable counter
+change, reset, invalid snapshot, or changed physical configuration
+aborts the trial. Actual telemetry and persistent EcoFlow state are
+never overwritten, and no direct RRD update or installer change occurs.
+
+**Do not use the stale solar.html value or EcoFlow durable counter as
+the native baseline without verifying it independently.** Query recent
+native `elec_solar_quantity` and `elec_solar_produced` history with
+getRrdData (read only) over a window long enough to contain the last
+non-null sample. If the last values conflict, are unavailable, or native
+counter continuity is otherwise unclear, do not run the synthetic
+mode. The CLI's baseline acknowledgement is an operator assertion,
+not an automatic verification of the RRD or hdrv_p1 internal counter.
+Keep fresh config/history backups, a single publisher, and the original
+P1 electricity/gas assignment. The normal native engine may write
+synthetic measurements or introduce a history discontinuity despite
+the small step; it is not guaranteed that native accounting changes
+by only 1 Wh. Do not retry automatically or switch back to native
+publication with a lower counter without examining continuity.
+No automatic rollback is performed.
+
+Example (substitute the independently verified baseline for WH):
+
+    /tmp/toon-ecoflow-meter-probe --live-synthetic-meter --ack-persistent-device 120 --ack-native-baseline-wh WH
+
+The test runs for 30–120 seconds plus discovery preflight. Use the
+`DIAGNOSTIC BASELINE sent`, `DIAGNOSTIC STEP sent` and
+`DIAGNOSTIC complete=1` log lines to distinguish wire sends from native
+acceptance. Read the native RRDs and inspect the live solar service
+while the probe is still connected; a successful send is not proof of
+native accounting. This mode is never installed or started automatically.
