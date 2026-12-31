@@ -1,4 +1,6 @@
 """Loopback fake hub test. Run only on a development computer, never Toon."""
+import json
+import time
 import os
 import pathlib
 import socket
@@ -21,8 +23,16 @@ class ProbeTest(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.bin = str(pathlib.Path(cls.tmp.name) / "probe")
+        cls.snapshot = pathlib.Path(cls.tmp.name) / "live.json"
+        cls.state = pathlib.Path(cls.tmp.name) / "counter.state"
+        cls.config = pathlib.Path(cls.tmp.name) / "config.xml"
+        cls.legacy = pathlib.Path(cls.tmp.name) / "legacy.json"
+        cls.legacy_app = pathlib.Path(cls.tmp.name) / "legacy-app"
         subprocess.run(["cc", "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
-                        "-o", cls.bin, str(pathlib.Path(__file__).with_name("probe.c")),
+                        f'-DSNAPSHOT_PATH="{cls.snapshot}"', f'-DSTATE_PATH="{cls.state}"',
+                        f'-DP1_PATH="{cls.config}"', f'-DLEGACY_SETTINGS="{cls.legacy}"',
+                        f'-DLEGACY_APP="{cls.legacy_app}"', "-o", cls.bin,
+                        str(pathlib.Path(__file__).with_name("probe.c")),
                         ] + ([] if sys.platform == "darwin" else ["-lrt"]), check=True)
 
     @classmethod
@@ -40,8 +50,8 @@ class ProbeTest(unittest.TestCase):
         server.settimeout(8)
         return server
 
-    def launch(self):
-        p = subprocess.Popen([self.bin, "--live-registration",
+    def launch(self, mode="--live-registration"):
+        p = subprocess.Popen([self.bin, mode,
                               "--ack-persistent-device", "10"],
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(lambda: p.kill() if p.poll() is None else None)
@@ -57,6 +67,74 @@ class ProbeTest(unittest.TestCase):
                 return ET.fromstring(data)
             data.extend(c)
             self.assertLess(len(data), 65536)
+
+    def fixture(self):
+        now = int(time.time())
+        sample = dict(schemaVersion=1, sampledAt=now, result="ok",
+                      groupId=123, deviceCount=5, onlineCount=5, pvPowerW=183.5,
+                      rawSolarWh=4124, adjustedSolarWh=85, status="advanced",
+                      resetCount=0, publishedTest=False,
+                      battery=dict(status="ok", powerW=-3, sampledAt=now),
+                      daily=dict(start=now-100, end=now+100, wh=5, partial=True))
+        self.config.write_text("<Config/>")
+        self.legacy.write_text('{"enablePolling":"No"}')
+        self.state.write_text(f"STREAM1 123 5 4123 84 {now-30} 0\n")
+        self.snapshot.write_text(json.dumps(sample, separators=(",", ":")))
+        return sample
+
+    def check_sample(self):
+        return subprocess.run([self.bin, "--check-snapshot"], capture_output=True)
+
+    def test_sample_validation(self):
+        valid = self.fixture()
+        result = self.check_sample()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"183.500 W, durable 84 Wh", result.stdout)
+        for key, value in [("sampledAt", valid["sampledAt"]-121),
+                           ("sampledAt", valid["sampledAt"]+10),
+                           ("groupId", 124), ("onlineCount", 4),
+                           ("pvPowerW", -3), ("adjustedSolarWh", 90),
+                           ("resetCount", 1), ("status", "clock-regressed"),
+                           ("publishedTest", True), ("publishedNative", False)]:
+            with self.subTest(key=key, value=value):
+                changed = dict(valid, **{key: value})
+                self.snapshot.write_text(json.dumps(changed, separators=(",", ":")))
+                self.assertNotEqual(self.check_sample().returncode, 0)
+        self.fixture()
+        self.config.write_text("<Config>"+PARENT+"</Config>")
+        self.assertNotEqual(self.check_sample().returncode, 0)
+        self.fixture()
+        self.legacy.write_text('{"enablePolling":"Yes"}')
+        self.assertNotEqual(self.check_sample().returncode, 0)
+        self.fixture()
+        self.state.write_text("STREAM1 123 5 4125 86 100 0\n")
+        self.assertNotEqual(self.check_sample().returncode, 0)
+
+    def test_measurement_dialogue(self):
+        self.fixture()
+        server = self.hub()
+        p = self.launch("--live-measurements")
+        with server.accept()[0] as client, client.makefile("rb") as stream:
+            client.settimeout(8)
+            self.assertEqual(self.read_frame(stream).get("nts"), "ssdp:connect")
+            self.assertEqual(self.read_frame(stream).get("nts"), "ssdp:alive")
+            def query(dest, service, key):
+                client.sendall(('<query class="invoke" uuid="%s" destuuid="%s" serviceid="%s%s" requestid="q1">'
+                    '<u:QueryStateVariable xmlns:u="%s%s:1"><varName>%s</varName><requestId>q1</requestId>'
+                    '<timeout>10</timeout></u:QueryStateVariable></query>\0' %
+                    (DRIVER, dest, SERVICE, service, NS, service, key)).encode())
+            for dest, key, expected in [(EXPORT, "Flow", "183.500"), (EXPORT, "Quantity", "84"),
+                                       (PARENT, "Quantity", "0")]:
+                query(dest, "Electricity"+key+"Meter", "CurrentElectricity"+key)
+                response = self.read_frame(stream)
+                self.assertEqual(response.get("requestid"), "q1")
+                self.assertEqual(response[0].findtext("CurrentElectricity"+key), expected)
+            self.snapshot.write_text("{}")
+            query(EXPORT, "ElectricityQuantityMeter", "CurrentElectricityQuantity")
+            self.assertEqual(self.read_frame(stream).get("nts"), "ssdp:byebye")
+            stdout, stderr = p.communicate(timeout=6)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertNotIn(b"<notify", stdout)
 
     def test_selftest_and_cli(self):
         subprocess.run([self.bin, "--self-test"], check=True)
