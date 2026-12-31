@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * Registration-only BoxTalk experiment. No samples, RRD calls or sensor assignments.
+ * BoxTalk experiment. Optional measured query replies; no RRD calls or sensor assignments.
  * Discovery CAN change persistent Toon device configuration.
  */
 #define _POSIX_C_SOURCE 200809L
@@ -16,6 +16,8 @@
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
+
+#include "sample.h"
 
 #define ROOT "00000000-ec0f-4000-8000-000000000001"
 #define PARENT "00000000-ec0f-4000-8000-000000000002"
@@ -125,7 +127,7 @@ static int metadata(struct param a[6],int count,const char *id){
 }
 /* Return 1: reply, 0: ignore, -1: malformed targeted request, 2: intentionally
  * withheld measurement. Only the exact hdrv_p1 sender and our IDs qualify. */
-static int respond(const char *xml,const char *driver,char *out,size_t cap){
+static int respond(const char *xml,const char *driver,char *out,size_t cap,const struct meter_sample *sample){
     const char *p=space(xml);
     const char *kind=NULL;
     if(!strncmp(p,"<query ",7)){kind="query";p+=7;}
@@ -175,10 +177,22 @@ static int respond(const char *xml,const char *driver,char *out,size_t cap){
     count=metadata(a,count,id);
     if(count<0)return -1;
     const char *body=NULL;
+    char measured[128];
     if(!strcmp(kind,"query")&&!strcmp(op,"QueryStateVariable")){
         if(!strcmp(svc,"ConnectedState")&&!strcmp(dest,PARENT)&&count==1&&eq(a,count,"varName","IsConnected"))
             body="<IsConnected>1</IsConnected>";
-        else if(!strcmp(svc,"ElectricityFlowMeter")||!strcmp(svc,"ElectricityQuantityMeter"))return 2;
+        else if(!strcmp(svc,"ElectricityFlowMeter")||!strcmp(svc,"ElectricityQuantityMeter")){
+            if(!sample)return 2;
+            if(count!=1||!*id)return -1;
+            if(!strcmp(svc,"ElectricityFlowMeter")&&eq(a,count,"varName","CurrentElectricityFlow"))
+                snprintf(measured,sizeof measured,"<CurrentElectricityFlow>%.3f</CurrentElectricityFlow>",
+                         !strcmp(dest,EXPORT)?sample->watts:0.0);
+            else if(!strcmp(svc,"ElectricityQuantityMeter")&&eq(a,count,"varName","CurrentElectricityQuantity"))
+                snprintf(measured,sizeof measured,"<CurrentElectricityQuantity>%"PRId64"</CurrentElectricityQuantity>",
+                         !strcmp(dest,EXPORT)?sample->wh:INT64_C(0));
+            else return -1;
+            body=measured;
+        }
     }else if(!strcmp(kind,"action")){
         if(!strcmp(svc,"Meter")&&!strcmp(op,"MeterGet"))return 2;
         if(strcmp(dest,PARENT))return 0;
@@ -234,7 +248,9 @@ static int connect_local(void){
     return fd;
 fail:close(fd);return -1;
 }
-static int live(unsigned seconds){
+static int live(unsigned seconds,int measurements){
+    struct meter_sample sample={0,0,0,0,0,0.0};
+    if(measurements&&(!unassigned()||load_sample(&sample)))return 1;
     char host[100],driver[128],msg[1024],response[1024],chunk[2048];
     if(gethostname(host,sizeof host)||!memchr(host,0,sizeof host)||!safe_id(host))return 1;
     snprintf(driver,sizeof driver,"%s:hdrv_p1",host);
@@ -255,8 +271,9 @@ static int live(unsigned seconds){
         int64_t t=now_ms();
         if(t<0||t>=deadline)break;
         if(!announced&&t>=until){
+            if(measurements&&(!unassigned()||load_sample(&sample)))goto done;
             if(transmit(fd,alive))goto done;
-            announced=1;puts("ANNOUNCED: registration-only; no energy samples");fflush(stdout);
+            announced=1;puts(measurements?"ANNOUNCED: measured query replies only":"ANNOUNCED: registration-only; no energy samples");fflush(stdout);
         }
         struct pollfd p={fd,POLLIN,0};int n=poll(&p,1,200);
         if(n<0&&errno==EINTR)continue;
@@ -280,7 +297,15 @@ static int live(unsigned seconds){
                 fprintf(stderr,"Existing probe identity found; refusing discovery\n");goto done;
             }
             if(announced){
-                int result=respond(xml,driver,response,sizeof response);
+                int result=respond(xml,driver,response,sizeof response,NULL);
+                if(measurements&&result==2&&!strncmp(space(xml),"<query ",7)){
+                    struct meter_sample next={0,0,0,0,0,0.0};
+                    if(!unassigned()||load_sample(&next)||!sample_follows(&sample,&next)){
+                        fprintf(stderr,"Measurement unavailable or changed identity; ending trial\n");goto done;
+                    }
+                    sample=next;
+                    result=respond(xml,driver,response,sizeof response,&sample);
+                }
                 if(strstr(xml,PARENT)||strstr(xml,EXPORT)){
                     /* Only record bounded traffic involving the lab IDs. */
                     if(++requests>128){fprintf(stderr,"Request budget exceeded\n");goto done;}
@@ -334,21 +359,35 @@ static int selftest(void){
     for(size_t i=0;i<sizeof tests/sizeof tests[0];i++){
         const struct testcase *x=&tests[i];
         snprintf(wire,sizeof wire,fmt,x->kind,x->sender,x->dest,x->svc,x->op,x->svc,x->body,x->op,x->kind);
-        int r=respond(wire,driver,out,sizeof out);
+        int r=respond(wire,driver,out,sizeof out,NULL);
         if(r!=x->result||(r==1&&(!strstr(out,x->expect)||!strstr(out,"requestid=\"lab-1\"")||!strstr(out,"<requestId>lab-1</requestId>")))){
             fprintf(stderr,"selftest %zu failed (%d)\n",i,r);return 1;
         }
     }
-    puts("registration probe self-tests passed (17 cases; no network)");
+    struct meter_sample x={0,0,0,0,0,0.0};
+    const char *json="{\"schemaVersion\":1,\"sampledAt\":1000,\"result\":\"ok\",\"groupId\":123,"
+        "\"deviceCount\":5,\"onlineCount\":5,\"pvPowerW\":42.500,\"rawSolarWh\":101,"
+        "\"adjustedSolarWh\":11,\"status\":\"advanced\",\"resetCount\":0,\"publishedTest\":false}";
+    if(parse_sample(json,"STREAM1 123 5 100 10 999 0",1001,&x)||x.wh!=10||x.watts!=42.5||
+       !parse_sample(json,"STREAM1 123 5 100 10 999 0",1121,&x)){
+        fprintf(stderr,"snapshot parser selftest failed\n");return 1;
+    }
+    puts("registration probe self-tests passed (17 frame cases + snapshot checks; no network)");
     return 0;
 }
 int main(int argc,char **argv){
     if(argc==2&&!strcmp(argv[1],"--self-test"))return selftest();
-    if(argc!=4||strcmp(argv[1],"--live-registration")||strcmp(argv[2],"--ack-persistent-device")){
-        fprintf(stderr,"Usage: %s --self-test | --live-registration --ack-persistent-device SECONDS (10-120)\n",argv[0]);return 2;
+    if(argc==2&&!strcmp(argv[1],"--check-snapshot")){
+        struct meter_sample sample={0,0,0,0,0,0.0};
+        if(!unassigned()||load_sample(&sample))return 1;
+        printf("Fresh sample: %.3f W, durable %"PRId64" Wh (no network)\n",sample.watts,sample.wh);
+        return 0;
+    }
+    if(argc!=4||(strcmp(argv[1],"--live-registration")&&strcmp(argv[1],"--live-measurements"))||strcmp(argv[2],"--ack-persistent-device")){
+        fprintf(stderr,"Usage: %s --self-test | --check-snapshot | --live-registration/--live-measurements --ack-persistent-device SECONDS (10-120)\n",argv[0]);return 2;
     }
     char *end;long seconds=strtol(argv[3],&end,10);
     if(!*argv[3]||*end||seconds<10||seconds>120)return 2;
     signal(SIGINT,halt);signal(SIGTERM,halt);signal(SIGPIPE,SIG_IGN);
-    return live((unsigned)seconds);
+    return live((unsigned)seconds,!strcmp(argv[1],"--live-measurements"));
 }
