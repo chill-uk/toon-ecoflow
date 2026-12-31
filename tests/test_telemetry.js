@@ -147,37 +147,99 @@ console.log("Native tile input ownership and legacy widget registration checks p
 // to the firmware's fixed-width, resource-backed thumbnail component.
 const registered = [];
 const pickerContext = {
-    registry: {registerWidget: (...args) => registered.push(args)},
-    Qt: {resolvedUrl: name => "file:///qmf/qml/apps/ecoFlow/" + name},
-    root: {}, overviewUrl: "EcoFlowOverview.qml", settingsFrameUrl: "EcoFlowSettingsFrame.qml"
+    registry: {registerWidget: (...args) => {registered.push(args); return "uid" + registered.length;}},
+    Qt: {resolvedUrl: name => "file:///qmf/qml/apps/ecoFlow/" + name,
+         createComponent: () => ({status: 3})},
+    Component: {Ready: 1}, console, root: {}, overviewUrl: "EcoFlowOverview.qml",
+    settingsFrameUrl: "EcoFlowSettingsFrame.qml", pickerBridge: null,
+    pickerCategory: "general", pickerWidgets: []
 };
-vm.createContext(pickerContext);
-for (const name of ["init", "registerMetric"]) {
-    const start = appQml.indexOf("    function " + name + "(");
-    const end = appQml.indexOf("\n    }", start);
-    assert.ok(start >= 0 && end > start);
-    vm.runInContext(appQml.slice(start, end + 6), pickerContext);
+function loadFunctions(source, names, context) {
+    vm.createContext(context);
+    for (const name of names) {
+        const start = source.indexOf("    function " + name + "(");
+        const end = source.indexOf("\n    }", start);
+        assert.ok(start >= 0 && end > start);
+        vm.runInContext(source.slice(start, end + 6), context);
+    }
+}
+loadFunctions(appQml, ["init", "registerMetric", "refreshPicker"], pickerContext);
+const expectedPicker = [
+    ["EcoFlowSocTile.qml", "Battery %", "qrc:/tsc/solarPanel_bars.png", "battery", 310],
+    ["EcoFlowPowerTile.qml", "Battery W", "qrc:/apps/statusUsage/drawables/tile_elec_thumb.svg", "power", 320],
+    ["EcoFlowSolarTile.qml", "Solar W", "qrc:/tsc/solarPanel_now.png", "solar", 330],
+    ["EcoFlowSolarTodayTile.qml", "Solar day", "qrc:/tsc/solarPanel_graph0.png", "today", 340],
+    ["EcoFlowEnergyTile.qml", "Stored", "qrc:/tsc/solarPanel_kwh.png", "energy", 350]
+];
+function checkRegistration(category) {
+    const pickerTiles = registered.filter(args => args[0] === "tile");
+    assert.equal(pickerTiles.length, expectedPicker.length);
+    for (const [i, [file, label, icon, key, weight]] of expectedPicker.entries()) {
+        const [, url, owner, instance, meta] = pickerTiles[i];
+        assert.equal(url, pickerContext.Qt.resolvedUrl(file));
+        assert.equal(owner, pickerContext.root);
+        assert.equal(instance, null);
+        assert.equal(meta.thumbLabel, label);
+        assert.ok(meta.thumbLabel.length <= 9);
+        assert.equal(meta.thumbIcon, icon);
+        assert.equal(meta.thumbIconVAlignment, "center");
+        assert.equal(meta.thumbCategory, category);
+        assert.equal(meta.thumbWeight, weight);
+        assert.equal(meta.baseTileWeight, 10);
+        assert.equal(pickerContext.pickerWidgets[i].key, key);
+        assert.equal(pickerContext.pickerWidgets[i].uid, "uid" + (i + 3));
+        const png = fs.readFileSync("app/ecoFlow/picker-" + key + ".png");
+        assert.equal(png.readUInt32BE(16), 40);
+        assert.equal(png.readUInt32BE(20), 40);
+        assert.equal(png[25], 6); // RGBA PNG
+    }
+    assert.equal(new Set(pickerTiles.map(args => args[4].thumbLabel)).size, expectedPicker.length);
 }
 pickerContext.init();
-const expectedPicker = [
-    ["EcoFlowSocTile.qml", "Battery %", "qrc:/tsc/solarPanel_bars.png"],
-    ["EcoFlowEnergyTile.qml", "Stored", "qrc:/tsc/solarPanel_kwh.png"],
-    ["EcoFlowPowerTile.qml", "Battery W", "qrc:/apps/statusUsage/drawables/tile_elec_thumb.svg"],
-    ["EcoFlowSolarTile.qml", "Solar W", "qrc:/tsc/solarPanel_now.png"],
-    ["EcoFlowSolarTodayTile.qml", "Solar day", "qrc:/tsc/solarPanel_graph0.png"]
-];
-const pickerTiles = registered.filter(args => args[0] === "tile");
-assert.equal(pickerTiles.length, expectedPicker.length);
-for (const [i, [file, label, icon]] of expectedPicker.entries()) {
-    const [, url, owner, instance, meta] = pickerTiles[i];
-    assert.equal(url, pickerContext.Qt.resolvedUrl(file));
-    assert.equal(owner, pickerContext.root);
-    assert.equal(instance, null);
-    assert.equal(meta.thumbLabel, label);
-    assert.ok(meta.thumbLabel.length <= 9);
-    assert.equal(meta.thumbIcon, icon);
-    assert.equal(meta.thumbIconVAlignment, "center");
-    assert.equal(meta.thumbCategory, "general");
-}
-assert.equal(new Set(pickerTiles.map(args => args[4].thumbLabel)).size, expectedPicker.length);
-console.log("Compact picker labels, resource thumbnails and stable tile URLs passed");
+checkRegistration("general"); // optional import unavailable
+registered.length = 0;
+pickerContext.pickerWidgets = [];
+let refreshed = 0;
+pickerContext.Qt.createComponent = () => ({status: 1, createObject: () => ({
+    selectCategory: () => "tscEcoFlow", refreshIcons: () => refreshed++
+})});
+pickerContext.init();
+checkRegistration("tscEcoFlow");
+assert.equal(refreshed, 1);
+console.log("Compact picker labels, resource fallbacks, order and stable tile URLs passed");
+
+// Exercise the actual optional bridge against mock firmware objects.
+// This verifies guard logic, not the physical device's QML import/runtime.
+const bridgeQml = fs.readFileSync("app/ecoFlow/EcoFlowPicker.qml", "utf8");
+const nativeCategories = {general: {weight: 1300, instance: undefined, name: "General"}};
+const own = {}, foreign = {};
+const images = expectedPicker.map(([, , , key]) => ({iconKey: key, status: 1, source: "file:///picker-" + key + ".png"}));
+const bridgeContext = {
+    HomeApp: {tileCategories: nativeCategories}, categoryKey: "tscEcoFlow", Image: {Ready: 1},
+    icons: {count: images.length, itemAt: i => images[i]}
+};
+loadFunctions(bridgeQml, ["selectCategory", "readyIcon", "refreshIcons"], bridgeContext);
+assert.equal(bridgeContext.selectCategory(), "general"); // no live picker
+const generalInstance = {type: "general", addNewThumbnail() {}, thumbnailContainerChildren: [{clock: true}]};
+nativeCategories.general.instance = generalInstance;
+assert.equal(bridgeContext.selectCategory(), "tscEcoFlow");
+assert.equal(nativeCategories.tscEcoFlow.name, "EcoFlow");
+assert.equal(nativeCategories.general.instance, generalInstance);
+assert.equal(bridgeContext.selectCategory(), "general"); // collision: no overwrite
+const tile = (uid, owner) => ({tileWidgetInfo: {uid, context: owner}, iconSource: "qrc:/fallback"});
+const good = tile("own", own), missing = tile("missing", own), other = tile("own", foreign), legacy = tile("legacy", own);
+nativeCategories.tscEcoFlow.instance = {thumbnailContainerChildren: [good, missing, other, legacy]};
+images[4].status = 3;
+bridgeContext.refreshIcons("tscEcoFlow", [{uid:"own",key:"battery"},{uid:"legacy",key:"energy"}], own);
+assert.equal(good.iconSource, "file:///picker-battery.png");
+assert.equal(missing.iconSource, "qrc:/fallback");
+assert.equal(other.iconSource, "qrc:/fallback");
+assert.equal(legacy.iconSource, "qrc:/fallback");
+images[4].status = 1;
+bridgeContext.refreshIcons("tscEcoFlow", [{uid:"legacy",key:"energy"}], own);
+assert.equal(legacy.iconSource, "file:///picker-energy.png");
+nativeCategories.general.instance.thumbnailContainerChildren.push(tile("fallback", own));
+bridgeContext.refreshIcons("general", [{uid:"fallback",key:"solar"}], own);
+assert.equal(nativeCategories.general.instance.thumbnailContainerChildren[1].iconSource, "file:///picker-solar.png");
+bridgeContext.refreshIcons("unknown", [], own);
+console.log("Optional picker bridge category, collision, ownership and icon fallback tests passed");

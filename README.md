@@ -60,7 +60,7 @@ The 0.1.0 installer and automatic boot launch were verified on Toon 1. The nativ
 development package, not a ToonStore release. Existing Solar Panel integration
 may coexist, but avoid running duplicate native snapshot publishers.
 
-### Upgrade from 0.1.0 through 0.2.4 to 0.2.5
+### Upgrade from 0.1.0 through 0.2.5 to 0.2.6
 
 Stop the installed service, copy and extract the rebuilt package, and run
 the installer with the explicit upgrade flag (the saved host is reused):
@@ -72,7 +72,7 @@ sh install.sh --upgrade
 
 Do not pass --state-from on upgrades. The old QML directory remains installed
 but inactive, and the old driver, init script, host and checkpoint are backed
-up in /mnt/data/tsc/toon-ecoflow/backup-0.1.0/, backup-0.2.0/, backup-0.2.1/, backup-0.2.2/, backup-0.2.3/ or backup-0.2.4/. The daily checkpoint, if present, is also backed up. The live persistent checkpoint
+up in /mnt/data/tsc/toon-ecoflow/backup-0.1.0/, backup-0.2.0/, backup-0.2.1/, backup-0.2.2/, backup-0.2.3/, backup-0.2.4/ or backup-0.2.5/. The daily checkpoint, if present, is also backed up. The live persistent checkpoint
 is retained, not restored from the backup. Reboot after installation to load
 the new QML. Only the known shipped service scripts are eligible for automatic replacement when they differ from the current service.
 
@@ -240,6 +240,13 @@ Run `sh scripts/build-toon1.sh` on a Docker host with ARM Linux emulation enable
 
 The script enforces the ARM EABI/loader, soft-float, glibc version and Linux ABI note, runs counter tests under ARM emulation, strips the binary and writes `dist/toon1/` containing the executable, checksum and ABI report. GitHub Actions uploads those files and the offline installer archive only if the build passes. These are experimental test artifacts, not a production release. ARM emulation uses the host kernel and cannot demonstrate compatibility with the actual old Toon kernel or firmware libc builds. On-device preview remains mandatory.
 
+
+### 0.2.6 optional dedicated picker section
+
+- Toon 6.1.8's HomeApp.js is a shared QML JavaScript library. The optional picker bridge adds an EcoFlow category **in memory only**, provided the imported library already contains a live native General category. Otherwise, all widgets register under General with ordered weights. No stock QML/RCC file is changed.
+- The four current tiles are ordered Battery %, Battery W, Solar W, Solar day; the legacy Stored tile remains selectable last. All tile URLs stay unchanged.
+- The native thumbnail exposes an image-source alias. Only our registered widget instances are updated, with locally preloaded 40×40 transparent PNGs matching the dashboard artwork. Missing images or unsupported picker mechanisms leave the existing native thumbnails in place. The normal telemetry timer retries decoration of late-created thumbnails.
+- This is an optional adaptation to internal firmware APIs, not a supported category registration API. Actual shared-library initialization order, category placement, icon rendering/size, and add/remove behavior must be confirmed on each target firmware. If the bridge cannot be loaded, the 0.2.5-style picker remains usable. No production logger is changed.
 
 ### 0.2.5 native tile removal and picker compatibility
 
