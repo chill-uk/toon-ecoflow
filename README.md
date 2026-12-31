@@ -267,3 +267,47 @@ The script enforces the ARM EABI/loader, soft-float, glibc version and Linux ABI
 - Small cumulative bars are sampled in RAM only; one point per elapsed local-day hour (23/24/25-hour DST days), no historical backfill. GUI restart clears the bars, not today's underlying counter.
 - No production RRD logger, configuration, or database is modified. Native publication remains disabled by the installed service.
 - Device checks pending: actual picker rendering, tile layout (normal and dimmed), timezone rollover, restart/upgrade on Toon 1, and battery sign during confirmed charge/discharge.
+
+### Native solar integration: discovery preflight (development)
+
+Offline inspection of the supplied Toon 1 firmware's `happ_pwrusage` identifies
+the `devDiscoHandler` branch for `hdrv_p1`. Its solar child is recognised by
+the legacy device type or by `outputDevice` with `intAddr="solar"`. It
+subscribes to `ElectricityFlowMeter.CurrentElectricityFlow` (W) and
+`ElectricityQuantityMeter.CurrentElectricityQuantity` (cumulative Wh) and
+associates the discovered UUID with `elec_solar_flow` and
+`elec_solar_quantity`. A standalone test meter feeding an RRD is therefore
+not sufficient evidence of native GUI integration. Do not impersonate
+`hdrv_p1`, reuse a P1-owned UUID, or forcibly change a production binding.
+
+The development binary provides an independent, bounded, read-only discovery
+audit, while the installed telemetry service can remain running:
+
+```sh
+/path/to/new/toon-ecoflow --probe-native
+```
+
+It connects only to localhost:1337 with a separate diagnostic client identity,
+sends the existing NUL-framed connection handshake, receives discovery frames
+for up to eight seconds, and prints complete matches containing `hdrv_p1`.
+It never sends a meter announcement, notification, subscription, state query,
+or logger update. No settings, state, installer or database file is opened
+or edited by the probe. No match is inconclusive; review full discovery if
+necessary. Review the discovery output before sharing it because it can contain
+device identifiers.
+
+Before enabling native publication, verify:
+
+1. Which UUID actually owns the solar child and which services it advertises.
+2. Which UUID the existing production solar loggers currently subscribe to,
+   and whether the legacy Solar Panel plugin is still publishing.
+3. Whether a distinct EcoFlow meter can be registered using a supported
+   mechanism without replacing P1 or racing its automatic logger bindings.
+4. How to preserve the existing cumulative solar history without a counter
+   discontinuity at migration; prove rollover and restart on the isolated
+   test archives first.
+5. The impact on calculated household consumption with battery charge/discharge.
+
+The native production switch is intentionally **not implemented/enabled** until
+these checks establish a safe registration path. No production logger,
+firmware binary, or RRD file is modified by this development change.
