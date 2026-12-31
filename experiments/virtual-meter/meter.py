@@ -28,6 +28,11 @@ def tag(name):
     return name.rsplit("}", 1)[-1]
 
 
+def operation(node, service, name):
+    # Match the native template: prefix and declaration on the operation.
+    return ET.SubElement(node, "u:" + name, {"xmlns:u": ACTION + service + ":1"})
+
+
 def fields(node, values):
     for key, value in values.items():
         ET.SubElement(node, key).text = str(value)
@@ -77,7 +82,7 @@ class Meter:
             "type": DEVICE + "hdrv_zwave", "version": "v"})
         for uuid, suffix, services in (
             (IMPORT, "", ("ManufacturerSpecific", "Version", "Configuration",
-                          "Meter", "ElectricityFlowMeter", "ElectricityQuantityMeter")),
+                          "Meter", "ConnectedState", "ElectricityFlowMeter", "ElectricityQuantityMeter")),
             (EXPORT, "_export", ("Meter", "ElectricityFlowMeter",
                                  "ElectricityQuantityMeter"))):
             attrs = {"uuid": uuid, "type": DEVICE + "ZMNHXD1" + suffix,
@@ -90,6 +95,9 @@ class Meter:
         return encode(node)
 
     def value(self, uuid, service):
+        if service == "ConnectedState" and uuid == IMPORT:
+            # Driver reads IsConnected as an integer; 1 is the lab assumption.
+            return "IsConnected", int(self.sample is not None)
         if self.sample is None:
             raise ProtocolError("no valid fixture sample")
         if service == "ElectricityFlowMeter":
@@ -138,13 +146,14 @@ class Meter:
             response.set("requestid", request.attrib["requestid"])
         if request.tag == "query":
             key, value = self.value(uuid, service)
-            if name != key or params:
+            namespace = "{" + ACTION + service + ":1}"
+            if op.tag != namespace + "QueryStateVariable" or params != {"varName": key}:
                 raise ProtocolError("unknown query")
-            fields(response, {key: value})
+            fields(operation(response, service, "QueryStateVariableResponse"),
+                   {key: value})
         elif request.tag == "action":
             values = self.action(uuid, service, name, params)
-            fields(ET.SubElement(response, "{" + ACTION + service + ":1}" +
-                                 name + "Response"), values)
+            fields(operation(response, service, name + "Response"), values)
         else:
             raise ProtocolError("unsupported message")
         return encode(response)
@@ -180,7 +189,7 @@ def request(uuid, service, name, params=None, kind="action"):
     node = ET.Element(kind, {"class": "invoke", "uuid": DRIVER,
                             "destuuid": uuid, "serviceid": SERVICE + service,
                             "requestid": "lab-1"})
-    fields(ET.SubElement(node, name), params or {})
+    fields(operation(node, service, name), params or {})
     return encode(node)
 
 
@@ -201,6 +210,14 @@ def demo():
         ("Meter", "MeterGet", {"scale": "2"}),
     ):
         frame = request(IMPORT, service, name, params)
+        print("REQUEST ", frame[:-1].decode())
+        print("RESPONSE", meter.handle(frame[:-1])[:-1].decode())
+    for uuid, service, key in (
+        (IMPORT, "ConnectedState", "IsConnected"),
+        (EXPORT, "ElectricityFlowMeter", "CurrentElectricityFlow"),
+        (EXPORT, "ElectricityQuantityMeter", "CurrentElectricityQuantity"),
+    ):
+        frame = request(uuid, service, "QueryStateVariable", {"varName": key}, "query")
         print("REQUEST ", frame[:-1].decode())
         print("RESPONSE", meter.handle(frame[:-1])[:-1].decode())
     for frame in meter.notifications():
