@@ -308,6 +308,46 @@ Before enabling native publication, verify:
    test archives first.
 5. The impact on calculated household consumption with battery charge/discharge.
 
-The native production switch is intentionally **not implemented/enabled** until
-these checks establish a safe registration path. No production logger,
-firmware binary, or RRD file is modified by this development change.
+### Experimental native history publisher (development)
+
+Live discovery confirmed that the existing P1-owned solar child advertises
+only electricity quantity, not flow. The independent native publisher
+therefore uses new device UUIDs, rather than impersonating that device or
+the P1 driver:
+
+| Measurement | Publisher UUID |
+| --- | --- |
+| Cumulative solar Wh | `a671f811-92cf-4e31-bd05-80c3782a2eba` |
+| Instantaneous solar W | `a671f811-92cf-4e31-bd05-80c3782a2ebb` |
+
+`--publish-native OFFSET_WH` is a developer-only migration mode, mutually
+exclusive with `--publish-test` and `--init`. It requires an existing
+group-bound state file and publishes the durable counter plus a fixed signed
+offset, bounded to the Toon integer range, independently of live power.
+Compute that offset once from the last native cumulative reading minus the
+durable EcoFlow reading at cutover. Keep it fixed across restarts; never
+recompute it as generation advances. No battery measurements are published.
+The existing five-minute durable checkpoint cadence can delay increments.
+
+If the Solar Panel settings file exists, native mode requires exactly one
+`enablePolling: "No"` setting. An installed plugin with missing or unreadable
+settings also blocks publication. Restart the GUI after disabling its polling
+so the running plugin actually observes the setting; file checks alone cannot
+guarantee that an old writer has stopped.
+
+The daemon does **not** create or modify any logger or send
+`SetRrdDeviceUuid`. It only publishes notifications using its own UUIDs.
+Existing native logger bindings must be changed separately by the operator
+after backing up relevant configuration and archives. The firmware action
+accepts `deviceUuid` and `keepData` arguments; verify the action response and
+the effective binding. Do not bind `elec_solar_produced` or any P1 logger
+during the initial history experiment. Restore the original solar bindings
+before re-enabling the old publisher. No auto-rebind or repeated attempts
+to override firmware discovery are permitted.
+
+The installed service and version remain unchanged. The experimental mode
+is not a production release: actual native history retention, automatic
+rebind behaviour after P1 rediscovery/reboot, and the stock GUI's separate
+live measurement path are still unverified. `publishedNative:true` means
+transport submitted, not logger acceptance. Do not install or activate this
+mode unattended until those checks pass.
