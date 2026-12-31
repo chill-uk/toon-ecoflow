@@ -122,3 +122,22 @@ assert.equal(u.serviceReady,false);
 assert.equal(u.canSave,false);
 assert.equal(decode({...d,result:"error",status:"unconfigured"}).status,"Set up in Settings");
 console.log("Settings edit, first setup, validation and confirmation tests passed");
+
+// Native Tile owns pointer handling, including press-and-hold to remove.
+// Guard against adding a second pointer handler to the shared tile or card.
+// This is a source-level regression check, not a Qt gesture simulation.
+const tileQml = fs.readFileSync("app/ecoFlow/EcoFlowMetricTile.qml", "utf8");
+const cardQml = fs.readFileSync("app/ecoFlow/EcoFlowMetricCard.qml", "utf8");
+assert.match(tileQml, /\bTile\s*\{/);
+assert.match(tileQml, /onClicked:\s*stage\.openFullscreen\(app\.overviewUrl\)/);
+for (const qml of [tileQml, cardQml]) {
+    assert.doesNotMatch(qml, /\b(?:MouseArea|TapHandler|PointerHandler|MultiPointTouchArea)\s*\{/);
+}
+const appQml = fs.readFileSync("app/ecoFlow/EcoFlowApp.qml", "utf8");
+for (const [file, metric] of [["Soc","soc"],["Energy","energy"],["Power","power"],["Solar","solar"],["SolarToday","today"]]) {
+    const name = "EcoFlow" + file + "Tile.qml";
+    assert.ok(appQml.includes('registerMetric("' + name + '"'));
+    assert.match(fs.readFileSync("app/ecoFlow/" + name, "utf8"),
+                 new RegExp('EcoFlowMetricTile\\s*\\{\\s*metric:\\s*"' + metric + '"'));
+}
+console.log("Native tile input ownership and legacy widget registration checks passed");
