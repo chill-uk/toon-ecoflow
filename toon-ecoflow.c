@@ -388,6 +388,57 @@ static void trim_log(void){
     }
 }
 static int frame(int fd,const char *xml){return transfer(fd,(void*)xml,strlen(xml)+1,1,mono()+TIMEOUT);}
+/* Read-only native solar discovery. Never announce a meter or publish a
+ * value: happ_pwrusage only discovers solar under the existing hdrv_p1 driver.
+ * The probe has its own identity and cannot collide with the test publisher. */
+#define PROBE_ROOT "a671f811-92cf-4e31-bd05-80c3782a2eb6"
+#define PROBE_FRAME_MAX 65536u
+#define PROBE_BYTES_MAX 524288u
+static int probe_read(int fd,FILE *out,int64_t deadline) {
+    char *message=malloc(PROBE_FRAME_MAX+1u);
+    if(!message)return -1;
+    unsigned used=0,bytes=0,matches=0;
+    int overflow=0,failed=0;
+    char chunk[1024];
+    while(!stop&&bytes<PROBE_BYTES_MAX) {
+        if(ready(fd,POLLIN,deadline))break;
+        ssize_t n=recv(fd,chunk,sizeof chunk,0);
+        if(n<0&&(errno==EINTR||errno==EAGAIN||errno==EWOULDBLOCK))continue;
+        if(n<=0)break;
+        for(ssize_t i=0;i<n&&bytes<PROBE_BYTES_MAX;i++,bytes++) {
+            if(chunk[i]==0) {
+                if(!overflow) {
+                    message[used]=0;
+                    /* The server greeting may precede the first XML frame. */
+                    char *xml=strstr(message,"<discovery");
+                    if(xml&&strstr(xml,"</discovery>")&&strstr(xml,"hdrv_p1")) {
+                        if(fprintf(out,"%s\n",xml)<0){failed=1;break;}
+                        matches++;
+                    }
+                }
+                used=0;overflow=0;
+            }else if(!overflow) {
+                if(used<PROBE_FRAME_MAX)message[used++]=chunk[i];
+                else overflow=1;
+            }
+        }
+        if(failed)break;
+    }
+    free(message);
+    if(fflush(out))failed=1;
+    return failed?-1:(matches?0:1);
+}
+static int probe_native(void) {
+    int fd=connect4("127.0.0.1",1337);
+    if(fd<0){perror("BoxTalk discovery connection");return 1;}
+    char msg[512];
+    snprintf(msg,sizeof msg,"<discovery nts=\"ssdp:connect\" uuid=\""PROBE_ROOT"\" type=\"urn:schemas-hcb-hae-com:device:hcb-ecoflow-probe:1\" version=\"v\" eofMarker=\"NULL\" sessionKey=\"%ld-%ld\"></discovery>",(long)getpid(),(long)time(NULL));
+    if(frame(fd,msg)){close(fd);fprintf(stderr,"Discovery handshake failed\n");return 1;}
+    int result=probe_read(fd,stdout,mono()+8000);
+    close(fd);
+    if(result)fprintf(stderr,"No complete hdrv_p1 discovery captured; this is inconclusive, not proof of absence.\n");
+    return result?1:0;
+}
 static int bxt_publish(int *fd,int64_t total,double power) {
     if(!isfinite(power)||power<0||power>100000)return -1;
     char msg[1024];
@@ -423,8 +474,9 @@ static int ram_path(const char *p){
         !strstr(p,"/./")&&p[n-1]!='/'&&strcmp(p+n-3,"/..")&&strcmp(p+n-2,"/.");
 }
 static int same_path(const char *a,const char *b){return a&&b&&!strcmp(a,b);}
-static void usage(void){fprintf(stderr,"Usage: toon-ecoflow (--host IPv4 | --host-file PATH) [--port 502] [--unit 1] [--interval 30] [--request-gap-ms 2000] [--verbose] [--battery] [--snapshot PATH] [--once] [--state PATH [--init]] [--daily-zone ZONE] [--publish-test] [--host-file PATH --host-request PATH --settings PATH] [--log PATH] [--startup-delay SEC]\n");}
+static void usage(void){fprintf(stderr,"Usage: toon-ecoflow (--host IPv4 | --host-file PATH) [--port 502] [--unit 1] [--interval 30] [--request-gap-ms 2000] [--verbose] [--battery] [--snapshot PATH] [--once] [--state PATH [--init]] [--daily-zone ZONE] [--publish-test] [--host-file PATH --host-request PATH --settings PATH] [--log PATH] [--startup-delay SEC]\n       toon-ecoflow --probe-native\n");}
 int main(int argc,char **argv){
+    if(argc==2 && !strcmp(argv[1],"--probe-native")){signal(SIGINT,handle_signal);signal(SIGTERM,handle_signal);signal(SIGPIPE,SIG_IGN);return probe_native();}
     if(argc==2 && !strcmp(argv[1],"--version")){puts("toon-ecoflow 0.2.6");return 0;}
     const char *ip=NULL,*path=NULL,*snapshot=NULL,*hostfile=NULL,*request=NULL,*settings=NULL,*log=NULL,*zone=NULL;unsigned port=502,unit=1,interval=30,delay=0;int once=0,init=0,pub=0,battery=0,lock=-1,fd=-1,rc=0;
     for(int i=1;i<argc;i++){
