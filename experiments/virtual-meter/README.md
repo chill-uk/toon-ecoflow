@@ -158,7 +158,7 @@ zero by design for this export-only solar meter; it is not household
 consumption. This mode does not poll Modbus, fabricate solar readings,
 send unsolicited notifications or answer MeterGet with guessed units.
 It still acknowledges the two observed configuration requests without
-configuring any hardware. Neither mode invokes SetSensorConfiguration
+configuring any hardware. The registration-only and measured-query modes never invoke SetSensorConfiguration
 or writes configuration/RRD files, although Toon itself may change
 configuration or record measurements as a result of registering a meter.
 
@@ -186,3 +186,48 @@ registration-stability test, not yet proof that native solar accounting
 will work. Host tests cover actual response framing, durable totals,
 freshness, topology/counter checks, a competing publisher and malformed
 samples. ARM build and real Toon measured-query validation remain pending.
+
+### Explicit solar assignment trial (2026-12-31)
+
+The measured-query trial completed on Toon 1: 18 frames, 10 replies, 6
+intentionally withheld MeterGet actions. The export quantity reply was
+1449 Wh. No lab UUID remained in the saved hdrv_p1 configuration afterward,
+and the existing physical adapter's mask remained 18.
+
+A new **separate** live mode is intended only for the observed setup:
+one existing P1 adapter with p1Elec + p1Gas, no existing assigned solar
+sensor or persisted lab identity. Retain the original backups and take
+fresh copies of the configurations before testing. Disable legacy Solar
+Panel polling (including in the running GUI), stop other native publishers
+and run the normal read-only EcoFlow service.
+
+    /tmp/toon-ecoflow-meter-probe --check-snapshot
+    /tmp/toon-ecoflow-meter-probe --live-solar-assignment --ack-persistent-device 120
+
+The mode captures the physical P1 dependency UUID from the saved
+configuration (mask 18), then waits for all four distinct initial
+measurement queries. It requests GetSensorConfiguration and accepts only
+the original physical P1 electricity/gas assignment. It invokes
+SetSensorConfiguration **once**, targeting only the lab parent and
+analogSolar, and reads back the live configuration. Only when the reply
+shows both the unchanged physical assignment and the virtual solar-only
+assignment does it send real export W and durable Wh notifications,
+at most every 30 seconds. Disk configuration is monitored for unexpected
+measurement assignments; snapshot freshness and counter monotonicity are
+checked before each measurement. The guard deliberately does not support
+other measurement configurations. The reply parser accepts the observed
+native envelope and sensor order variants, not arbitrary XML.
+
+This is a time-limited (120 second maximum) experiment, **not an
+installer feature or a persistent service**. It does not directly write
+RRDs or edit configuration files; the native SetSensorConfiguration call
+may persist a device assignment and Toon may update its own solar and
+energy history. Existing counter history is not rebased: the effect of
+the initial durable total on native accounting is unverified. No automatic
+rollback, retry or rebind is attempted. On failure, verify live and on-disk
+configuration and P1 readings before doing anything else. A successful
+response confirms the live assignment, not that it persisted or that
+the solar logger received data. Verify native RRDs and solar API separately.
+Do not rerun with a persisted virtual device. ARM build and on-device
+assignment/notification validation are pending; mock hub tests exercise
+the full exchange and refusal cases.
