@@ -35,7 +35,10 @@ with tempfile.TemporaryDirectory() as tmp:
     # Native fake worker: behaves like a long-running process and retains
     # a real /proc/PID/exe, so the PID verification/stop path is exercised.
     worker = t / "worker.c"
-    worker.write_text("#include <unistd.h>\nint main(void){for(;;)sleep(1);return 0;}\n")
+    version = (root / "app/ecoFlow/version.txt").read_text().strip()
+    worker.write_text("#include <unistd.h>\n#include <stdio.h>\n#include <string.h>\n"
+                      'int main(int argc,char **argv){if(argc==2&&!strcmp(argv[1],"--version"))'
+                      '{puts("toon-ecoflow ' + version + '");return 0;}for(;;)sleep(1);return 0;}\n')
     subprocess.run(["cc", str(worker), "-o", str(pkg / "toon-ecoflow")], check=True)
     shutil.copytree(root / "app/ecoFlow", pkg / "ecoFlow")
     shutil.copyfile(root / "LICENSE", pkg / "LICENSE")
@@ -62,6 +65,17 @@ with tempfile.TemporaryDirectory() as tmp:
     run(*args, "--state-from", str(state), expected=1)
     assert not base.exists()
     (pkg / "LICENSE").write_bytes(original)
+    # Internally valid checksums with an incompatible executable must fail.
+    binary = pkg / "toon-ecoflow"
+    good_binary = binary.read_bytes()
+    binary.write_text("#!/bin/sh\nexit 2\n")
+    with (pkg / "SHA256SUMS").open("w") as f:
+        subprocess.run(["sha256sum", *files], cwd=pkg, stdout=f, check=True)
+    run(*args, expected=1)
+    assert not base.exists()
+    binary.write_bytes(good_binary)
+    with (pkg / "SHA256SUMS").open("w") as f:
+        subprocess.run(["sha256sum", *files], cwd=pkg, stdout=f, check=True)
     try:
         # First installation without an IP or network access.
         run(*nohost)
@@ -89,7 +103,9 @@ with tempfile.TemporaryDirectory() as tmp:
         run(str(init), "stop")
         run(str(init), "status", expected=3)
         run(*args, "--state-from", str(state), expected=1)  # no overwrite
-        run(*nohost)  # reinstall preserves state and host
+        (base / "toon-ecoflow").write_text("#!/bin/sh\nexit 2\n")
+        run(*nohost, "--upgrade")  # repair an incompatible binary at the same UI version
+        assert (base / "toon-ecoflow").read_bytes() == good_binary
         assert (base / "counter.state").read_text() == checkpoint
         run(str(init), "stop")
         # Exercise the shipped 0.2.3 init-script hash migration path.

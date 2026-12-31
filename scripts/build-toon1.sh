@@ -7,7 +7,7 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 out="$root/dist/toon1"
 mkdir -p "$out"
 # Do not leave a stale apparently successful executable after a failed build.
-rm -f "$out/toon-ecoflow" "$out/SHA256SUMS" "$out/abi.txt" "$out/toon-ecoflow-toon1.tar.gz"
+rm -f "$out/toon-ecoflow" "$out/SHA256SUMS" "$out/abi.txt" "$out/source.sha256" "$out/toon-ecoflow-toon1.tar.gz"
 image='php@sha256:a089cca89fc945c4a3fcbf425484985e1f121b06473bb1ae1f1e3afa3671f346'
 docker pull --platform linux/arm/v5 "$image"
 # Legacy image config does not declare an ARM variant. Inspect it, then use the
@@ -30,6 +30,9 @@ docker run --rm --pull never --network none --read-only \
     strip --strip-unneeded /tmp/toon-ecoflow
     sh /src/scripts/check-arm.sh /tmp/toon-ecoflow
     # Smoke-test CLI under ARM emulation without connecting to any network.
+    version=$(cat /src/app/ecoFlow/version.txt)
+    test "$(/tmp/toon-ecoflow --version)" = "toon-ecoflow $version"
+    /tmp/toon-ecoflow --version
     rc=0
     /tmp/toon-ecoflow || rc=$?
     test "$rc" = 2
@@ -40,7 +43,8 @@ docker run --rm --pull never --network none --read-only \
     cp /tmp/toon-ecoflow /out/toon-ecoflow
     cp /tmp/abi.txt /out/abi.txt
     cd /out
-    sha256sum toon-ecoflow > SHA256SUMS
+    sha256sum /src/toon-ecoflow.c | cut -d" " -f1 > source.sha256
+    sha256sum toon-ecoflow source.sha256 > SHA256SUMS
 '
 
 sh "$root/scripts/package-toon1.sh"
