@@ -78,10 +78,10 @@ static int attr(const char *p,const char *end,const char *key,char *out,size_t c
     return found;
 }
 struct param {char name[32],value[64];};
-static int params(const char *p,const char *end,struct param a[4]){
+static int params(const char *p,const char *end,struct param a[6]){
     int n=0;
     while((p=space(p))<end){
-        if(n==4||*p++!='<')return -1;
+        if(n==6||*p++!='<')return -1;
         const char *s=p;
         while(p<end&&isalnum((unsigned char)*p))p++;
         size_t len=(size_t)(p-s);
@@ -98,11 +98,31 @@ static int params(const char *p,const char *end,struct param a[4]){
     }
     return n;
 }
-static const char *get(struct param a[4],int n,const char *key){
+static const char *get(struct param a[6],int n,const char *key){
     for(int i=0;i<n;i++)if(!strcmp(a[i].name,key))return a[i].value;
     return "";
 }
-static int eq(struct param a[4],int n,const char *k,const char *v){return !strcmp(get(a,n,k),v);}
+static int eq(struct param a[6],int n,const char *k,const char *v){return !strcmp(get(a,n,k),v);}
+/* Native async requests include an inner requestId and timeout in addition
+ * to operation parameters. They do not change the operation's semantics.
+ * The native hbxt_setMsgRequestID_nd writes both locations in responses. */
+static int metadata(struct param a[6],int count,const char *id){
+    int kept=0;
+    for(int i=0;i<count;i++){
+        if(!strcmp(a[i].name,"requestId")){
+            if(!*id||!safe_id(a[i].value)||strcmp(a[i].value,id))return -1;
+        }else if(!strcmp(a[i].name,"timeout")){
+            const char *p=a[i].value;
+            if(!*p||strlen(p)>5)return -1;
+            for(;*p;p++)if(!isdigit((unsigned char)*p))return -1;
+            if(!strtoul(a[i].value,NULL,10))return -1;
+        }else{
+            if(kept!=i)a[kept]=a[i];
+            kept++;
+        }
+    }
+    return kept;
+}
 /* Return 1: reply, 0: ignore, -1: malformed targeted request, 2: intentionally
  * withheld measurement. Only the exact hdrv_p1 sender and our IDs qualify. */
 static int respond(const char *xml,const char *driver,char *out,size_t cap){
@@ -138,7 +158,7 @@ static int respond(const char *xml,const char *driver,char *out,size_t cap){
     char ns[128],expected[128];
     snprintf(expected,sizeof expected,NS"%s:1",svc);
     if(attr(p,end,"xmlns:u",ns,sizeof ns)!=1||strcmp(ns,expected))return -1;
-    struct param a[4];
+    struct param a[6];
     int count=0;
     if(end[-1]=='/')p=end+1;
     else{
@@ -152,6 +172,8 @@ static int respond(const char *xml,const char *driver,char *out,size_t cap){
     snprintf(closekind,sizeof closekind,"</%s>",kind);
     p=space(p);
     if(strncmp(p,closekind,strlen(closekind))||*space(p+strlen(closekind)))return -1;
+    count=metadata(a,count,id);
+    if(count<0)return -1;
     const char *body=NULL;
     if(!strcmp(kind,"query")&&!strcmp(op,"QueryStateVariable")){
         if(!strcmp(svc,"ConnectedState")&&!strcmp(dest,PARENT)&&count==1&&eq(a,count,"varName","IsConnected"))
@@ -172,9 +194,9 @@ static int respond(const char *xml,const char *driver,char *out,size_t cap){
     }
     if(!body)return 0;
     int z=snprintf(out,cap,"<%s class=\"response\" uuid=\"%s\" destuuid=\"%s\" serviceid=\"%s\"%s%s%s>"
-                   "<u:%sResponse xmlns:u=\"%s\">%s</u:%sResponse></%s>",
+                   "<u:%sResponse xmlns:u=\"%s\">%s%s%s%s</u:%sResponse></%s>",
                    kind,dest,driver,service,*id?" requestid=\"":"",id,*id?"\"":"",
-                   op,expected,body,op,kind);
+                   op,expected,body,*id?"<requestId>":"",id,*id?"</requestId>":"",op,kind);
     return z<0||(size_t)z>=cap?-1:1;
 }
 static int64_t now_ms(void){
@@ -276,7 +298,7 @@ static int live(unsigned seconds){
             used=0;
         }
     }
-    rc=announced&&requests>0?0:1;
+    rc=announced&&replies>0?0:1;
 done:
     if(announced){
         (void)transmit(fd,"<discovery nts=\"ssdp:byebye\" uuid=\""ROOT"\"></discovery>");
@@ -292,6 +314,10 @@ static int selftest(void){
     struct testcase {const char *kind,*sender,*dest,*svc,*op,*body,*expect;int result;};
     const struct testcase tests[]={
         {"query",driver,PARENT,"ConnectedState","QueryStateVariable","<varName>IsConnected</varName>","<IsConnected>1</IsConnected>",1},
+        {"query",driver,PARENT,"ConnectedState","QueryStateVariable","<varName>IsConnected</varName>\n<requestId>lab-1</requestId>\n<timeout>10</timeout>","<IsConnected>1</IsConnected>",1},
+        {"query",driver,PARENT,"ConnectedState","QueryStateVariable","<varName>IsConnected</varName><requestId>wrong</requestId><timeout>10</timeout>",NULL,-1},
+        {"query",driver,PARENT,"ConnectedState","QueryStateVariable","<varName>IsConnected</varName><requestId>lab-1</requestId><timeout>1x</timeout>",NULL,-1},
+        {"action",driver,PARENT,"Configuration","SetConfigurationInt","<paramNumber>42</paramNumber><value>600</value><size>2</size><requestId>lab-1</requestId><timeout>10</timeout>","SetConfigurationIntResponse",1},
         {"action",driver,PARENT,"ManufacturerSpecific","DeviceSpecificGet","<deviceIdType>0</deviceIdType>","<deviceId>000000</deviceId>",1},
         {"action",driver,PARENT,"ManufacturerSpecific","DeviceSpecificGet","<deviceIdType>1</deviceIdType>","<deviceId>LAB-ONLY</deviceId>",1},
         {"action",driver,PARENT,"Version","VersionGet","","firmware0Version",1},
@@ -309,11 +335,11 @@ static int selftest(void){
         const struct testcase *x=&tests[i];
         snprintf(wire,sizeof wire,fmt,x->kind,x->sender,x->dest,x->svc,x->op,x->svc,x->body,x->op,x->kind);
         int r=respond(wire,driver,out,sizeof out);
-        if(r!=x->result||(r==1&&(!strstr(out,x->expect)||!strstr(out,"requestid=\"lab-1\"")))){
+        if(r!=x->result||(r==1&&(!strstr(out,x->expect)||!strstr(out,"requestid=\"lab-1\"")||!strstr(out,"<requestId>lab-1</requestId>")))){
             fprintf(stderr,"selftest %zu failed (%d)\n",i,r);return 1;
         }
     }
-    puts("registration probe self-tests passed (13 cases; no network)");
+    puts("registration probe self-tests passed (17 cases; no network)");
     return 0;
 }
 int main(int argc,char **argv){
