@@ -2,7 +2,7 @@ name: Toon 1 ARMv5 build
 on:
   workflow_dispatch:
   push:
-    branches: [main, v0.2.4-dashboard]
+    branches: [main, v0.2.4-dashboard, "fix/**"]
     paths:
       - toon-ecoflow.c
       - tests/test_counter.c

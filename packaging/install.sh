@@ -26,6 +26,11 @@ which sha256sum >/dev/null || die "sha256sum not found."
 (cd "$here" && sha256sum -c SHA256SUMS) || die "Package checksum failed."
 version=$(cat "$here/ecoFlow/version.txt")
 case "$version" in ''|*[!0-9.]*) die "Invalid app version.";; esac
+# An internally consistent checksum manifest is not proof of component compatibility.
+binary_version=$("$here/toon-ecoflow" --version 2>/dev/null) ||
+    die "Executable cannot report its version; obtain a freshly built package."
+[ "$binary_version" = "toon-ecoflow $version" ] ||
+    die "Executable version does not match app $version; obtain a freshly built package."
 target="$APPS/ecoFlow-$version"
 link="$APPS/ecoFlow"
 # Refuse to overwrite any other app/version or a modified QML installation.
