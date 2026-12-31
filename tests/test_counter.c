@@ -31,7 +31,7 @@ int main(void){
     assert(restored.raw==20&&restored.total==46&&restored.resets==1);unlink(path);
     /* Local midnight on a GMT shell, including 23/25-hour DST days. */
     assert(daily_timezone("Europe/Amsterdam")==0);
-    int64_t start,end;
+    int64_t start=0,end=0;
     assert(day_bounds(1798701624,&start,&end)==0);
     assert(end-start==86400&&start%86400==82800);
     assert(day_bounds(1774785600,&start,&end)==0&&end-start==82800);

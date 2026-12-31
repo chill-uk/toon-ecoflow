@@ -529,7 +529,7 @@ int main(int argc,char **argv){
             }
             char daily_json[256]="";
             if(day_enabled&&ok&&persisted){
-                int64_t start,end;
+                int64_t start=0,end=0;
                 if(!day_bounds(now,&start,&end)){
                     struct daily next=day;
                     int changed=daily_next(&next,&before,&c,start,now);
