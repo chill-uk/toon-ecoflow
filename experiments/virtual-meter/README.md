@@ -123,7 +123,22 @@ implemented. Inspect the resulting config and P1 readings before any next
 stage. If there are unexpected changes, stop and investigate rather than
 reannouncing or enabling solar.
 
-Host checks: 13 parser/response cases, CLI rejection, identity collision
+Host checks: 17 parser/response cases, CLI rejection, identity collision
 refusal, fragmented/coalesced query traffic, withheld telemetry and byebye
 tested with a fake loopback hub. Native ARM build and real Toon registration
 remain untested.
+
+### First Toon registration trial (2026-12-31)
+
+The ARM probe self-test passed on actual Toon. Its discovery was accepted:
+hdrv_p1 announced a distinct connection_device and separate import/export
+usageInfo records. The first IsConnected query was ignored because native
+async requests include inner requestId and timeout fields. This was fixed:
+both fields are validated independently of action parameters and responses
+echo the request ID in both the root attribute and operation child, matching
+the native hbxt_setMsgRequestID_nd implementation. Regression tests cover
+the captured protocol, malformed metadata, and configuration parameters
+with metadata. The first trial did not produce the lab UUID in the on-disk
+hdrv_p1 configuration. An in-memory registration may still exist: the
+collision guard remains enabled; do not bypass it. Successful initialization
+and solar assignment have not yet been demonstrated.
