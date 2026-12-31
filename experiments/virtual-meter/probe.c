@@ -345,6 +345,8 @@ static int live(unsigned seconds,int measurements,int assign,int async_meter,int
      * is already present on this hub. No reconnects, no repeated discovery. */
     int64_t start=now_ms(),until=start+3000,deadline=until+(int64_t)seconds*1000;
     int64_t control_deadline=0,guard_at=0,notify_at=0;
+    int64_t recheck_at=0,recheck_deadline=0;
+    int step_verified=0,recheck_for_step=0;
     for(;;){
         if(stopped||received>=LIMIT)break;
         int64_t t=now_ms();
@@ -356,7 +358,22 @@ static int live(unsigned seconds,int measurements,int assign,int async_meter,int
         if(assign&&a.phase>0&&a.phase<4&&t>=control_deadline){
             fprintf(stderr,"Assignment response timed out; inspect actual sensor configuration\n");goto done;
         }
-        if(async_meter&&a.phase==4&&(pending||(diagnostic&&step_at&&!stepped&&t>=step_at))){
+        /* hdrv_p1 saves configuration after a five-second debounce. Its
+         * immediate assignment acknowledgement can precede device removal.
+         * Re-read the live assignment, never automatically reassign it. */
+        if(assign&&a.phase==4){
+            if(recheck_deadline&&t>=recheck_deadline){
+                fprintf(stderr,"LIFECYCLE: assignment readback timed out\n");goto done;
+            }
+            if(!recheck_deadline&&(t>=recheck_at||
+               (diagnostic&&step_at&&!stepped&&t>=step_at&&!step_verified))){
+                if(control_send(fd,driver,"GetSensorConfiguration",""))goto done;
+                recheck_for_step=diagnostic&&step_at&&!stepped&&t>=step_at;
+                recheck_deadline=t+5000;
+            }
+        }
+        if(async_meter&&a.phase==4&&!recheck_deadline&&
+           (pending||(diagnostic&&step_at&&!stepped&&t>=step_at))){
             unsigned report=pending;
             int advance=diagnostic&&step_at&&!stepped&&t>=step_at;
             if(advance)report|=METER_EXPORT_WH;
@@ -381,7 +398,7 @@ static int live(unsigned seconds,int measurements,int assign,int async_meter,int
             }
             pending=0;completed++;
         }
-        if(assign&&!async_meter&&a.phase==4&&t>=notify_at){
+        if(assign&&!async_meter&&a.phase==4&&!recheck_deadline&&t>=notify_at){
             struct meter_sample next={0,0,0,0,0,0.0};
             if(!assignment_disk(&a,0)||load_sample(&next)||!sample_follows(&sample,&next))goto done;
             sample=next;
@@ -425,11 +442,28 @@ static int live(unsigned seconds,int measurements,int assign,int async_meter,int
                 if(assign&&a.phase>0&&a.phase<4){
                     int step=assignment_step(fd,xml,driver,&a);
                     if(step<0){fprintf(stderr,"Assignment verification failed; inspect actual sensor configuration\n");goto done;}
-                    if(step>0)control_deadline=now_ms()+15000;
+                    if(step>0){
+                        control_deadline=now_ms()+15000;
+                        if(a.phase==4)recheck_at=now_ms()+6000;
+                    }
+                }
+                if(assign&&a.phase==4&&recheck_deadline){
+                    char body[4096];
+                    int r=control_body(xml,driver,body,sizeof body);
+                    if(r){
+                        if(r<0||!config_matches(body,&a,1)||!assignment_disk(&a,0)){
+                            fprintf(stderr,"LIFECYCLE: virtual solar assignment lost or changed; stopping\n");goto done;
+                        }
+                        if(recheck_for_step)step_verified=1;
+                        recheck_deadline=0;
+                        recheck_at=now_ms()+6000;
+                        puts("LIFECYCLE VERIFIED: live solar and physical P1 assignments retained");
+                        fflush(stdout);
+                    }
                 }
                 unsigned meter=0;
                 int result=respond(xml,driver,response,sizeof response,NULL,async_meter?&meter:NULL);
-                if(measurements&&result==2&&!strncmp(space(xml),"<query ",7)){
+                if(measurements&&!recheck_deadline&&result==2&&!strncmp(space(xml),"<query ",7)){
                     struct meter_sample next={0,0,0,0,0,0.0};
                     if(!(assign?assignment_disk(&a,0):unassigned())||load_sample(&next)||!sample_follows(&sample,&next)){
                         fprintf(stderr,"Measurement unavailable or changed identity; ending trial\n");goto done;
@@ -475,7 +509,7 @@ static int live(unsigned seconds,int measurements,int assign,int async_meter,int
             used=0;
         }
     }
-    rc=announced&&replies>0&&(!assign||a.phase==4)&&(!async_meter||completed>0)&&(!diagnostic||stepped)?0:1;
+    rc=announced&&replies>0&&(!assign||(a.phase==4&&!recheck_deadline))&&(!async_meter||completed>0)&&(!diagnostic||stepped)?0:1;
 done:
     if(diagnostic)printf("DIAGNOSTIC complete=%d (send only, native acceptance unverified)\n",stepped);
     if(async_meter)printf("METER completed batches=%u pending=%u\n",completed,pending);
