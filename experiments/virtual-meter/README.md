@@ -23,15 +23,23 @@ Evidence from the user's Toon 1 hdrv_p1 binary (offline inspection):
   report configuration (40/10/1, 42/600/2) and meter scales 0 and 2.
 - Solar routing in the flow/quantity handlers checks the analogSolar
   measureTypes bit (64) and export usage type 12. The user's physical
-  P1 adapter has measureTypes 18; do not change that adapter.
+  P1 adapter has measureTypes 18; do not change that adapter. The live
+  GetSensorConfiguration response confirmed only p1Elec and p1Gas.
+  SetSensorConfiguration clears and rebuilds the mask for each listed
+  device, so any future solar-only assignment must target the virtual
+  device exclusively. The Qubino supported-device records have the
+  analogSolar capability flag set; registration is still untested.
 - Quantity handling computes deltas; the observed code is not proof
   that an arbitrary initial counter or reset will preserve history.
 
 The fixture uses the ZMNHXD1 family with a distinct parent and export
 child, synthetic IDs and synthetic firmware values. The XML discovery,
-action and query response shapes are candidates, not captured successful
-driver traffic. The exact product identity format, MeterGet response
-fields, state query shape, subscription semantics, registration and
+action response shapes are candidates, not captured successful driver
+traffic. The QueryStateVariable request and nested response wrapper now
+match a successful read-only ElectricityFlowMeter exchange on the actual
+Toon. The ConnectedState/IsConnected query is confirmed by the driver
+binary; its integer 0/1 response values remain a fixture assumption. The exact product identity format, MeterGet response
+fields, connection status semantics, subscription semantics, registration and
 selection of analogSolar, and scaling are still to be verified against
 real driver messages. No actual Z-Wave hardware is emulated.
 
