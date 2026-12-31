@@ -1,0 +1,328 @@
+/* SPDX-License-Identifier: MIT
+ * Registration-only BoxTalk experiment. No samples, RRD calls or sensor assignments.
+ * Discovery CAN change persistent Toon device configuration.
+ */
+#define _POSIX_C_SOURCE 200809L
+#include <arpa/inet.h>
+#include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+
+#define ROOT "00000000-ec0f-4000-8000-000000000001"
+#define PARENT "00000000-ec0f-4000-8000-000000000002"
+#define EXPORT "00000000-ec0f-4000-8000-000000000003"
+#define DEV "urn:schemas-hcb-hae-com:device:"
+#define SVC "urn:hcb-hae-com:serviceId:"
+#define NS "urn:hcb-hae-com:service:"
+#define CAP 65536
+#define LIMIT (2u*1024u*1024u)
+static volatile sig_atomic_t stopped;
+static void halt(int sig){(void)sig;stopped=1;}
+static const char alive[] =
+ "<discovery nts=\"ssdp:alive\" uuid=\""ROOT"\" type=\""DEV"hdrv_zwave\" version=\"v\">"
+ "<device uuid=\""PARENT"\" type=\""DEV"ZMNHXD1\" intAddr=\"lab_solar\" version=\"1\">"
+ "<service type=\"ConnectedState\" version=\"(null)\"/>"
+ "<service type=\"ManufacturerSpecific\" version=\"(null)\"/>"
+ "<service type=\"Version\" version=\"(null)\"/>"
+ "<service type=\"Configuration\" version=\"(null)\"/>"
+ "<service type=\"Meter\" version=\"(null)\"/>"
+ "<service type=\"ElectricityFlowMeter\" version=\"(null)\"/>"
+ "<service type=\"ElectricityQuantityMeter\" version=\"(null)\"/></device>"
+ "<device uuid=\""EXPORT"\" type=\""DEV"ZMNHXD1_export\" intAddr=\"lab_solar_export\" parent=\""PARENT"\" version=\"1\">"
+ "<service type=\"Meter\" version=\"(null)\"/>"
+ "<service type=\"ElectricityFlowMeter\" version=\"(null)\"/>"
+ "<service type=\"ElectricityQuantityMeter\" version=\"(null)\"/></device></discovery>";
+static int safe_id(const char *s){
+    if(!*s)return 0;
+    for(;*s;s++)if(!isalnum((unsigned char)*s)&&!strchr("._:-",*s))return 0;
+    return 1;
+}
+/* Parse ONLY the bounded native request subset. No namespace expansion,
+ * entities, DTD, nested parameters or arbitrary XML serialization. */
+static const char *space(const char *p){while(isspace((unsigned char)*p))p++;return p;}
+static int attr(const char *p,const char *end,const char *key,char *out,size_t cap){
+    int found=0;
+    size_t k=strlen(key);
+    out[0]=0;
+    while(p<end){
+        p=space(p);
+        if(p>=end||*p=='/')break;
+        const char *name=p;
+        while(p<end&&(isalnum((unsigned char)*p)||strchr("_:-.",*p)))p++;
+        if(p==name)return -1;
+        size_t len=(size_t)(p-name);
+        p=space(p);
+        if(p>=end||*p++!='=')return -1;
+        p=space(p);
+        if(p>=end||(*p!='"'&&*p!='\''))return -1;
+        char quote=*p++;
+        const char *v=p;
+        while(p<end&&*p!=quote)p++;
+        if(p>=end)return -1;
+        if(len==k&&!memcmp(name,key,k)){
+            size_t n=(size_t)(p-v);
+            if(found||n>=cap)return -1;
+            memcpy(out,v,n);out[n]=0;found=1;
+        }
+        p++;
+    }
+    return found;
+}
+struct param {char name[32],value[64];};
+static int params(const char *p,const char *end,struct param a[4]){
+    int n=0;
+    while((p=space(p))<end){
+        if(n==4||*p++!='<')return -1;
+        const char *s=p;
+        while(p<end&&isalnum((unsigned char)*p))p++;
+        size_t len=(size_t)(p-s);
+        if(!len||len>=sizeof a[0].name||p>=end||*p++!='>')return -1;
+        memcpy(a[n].name,s,len);a[n].name[len]=0;
+        for(int i=0;i<n;i++)if(!strcmp(a[i].name,a[n].name))return -1;
+        s=p;while(p<end&&*p!='<')p++;
+        size_t v=(size_t)(p-s);
+        if(v>=sizeof a[0].value||p>=end)return -1;
+        memcpy(a[n].value,s,v);a[n].value[v]=0;
+        char close[40];int count=snprintf(close,sizeof close,"</%s>",a[n].name);
+        if(count<0||(size_t)(end-p)<(size_t)count||strncmp(p,close,(size_t)count))return -1;
+        p+=count;n++;
+    }
+    return n;
+}
+static const char *get(struct param a[4],int n,const char *key){
+    for(int i=0;i<n;i++)if(!strcmp(a[i].name,key))return a[i].value;
+    return "";
+}
+static int eq(struct param a[4],int n,const char *k,const char *v){return !strcmp(get(a,n,k),v);}
+/* Return 1: reply, 0: ignore, -1: malformed targeted request, 2: intentionally
+ * withheld measurement. Only the exact hdrv_p1 sender and our IDs qualify. */
+static int respond(const char *xml,const char *driver,char *out,size_t cap){
+    const char *p=space(xml);
+    const char *kind=NULL;
+    if(!strncmp(p,"<query ",7)){kind="query";p+=7;}
+    else if(!strncmp(p,"<action ",8)){kind="action";p+=8;}
+    else return 0;
+    const char *end=strchr(p,'>');
+    if(!end)return 0;
+    char sender[128],dest[64],cls[24],service[128],id[128];
+    if(attr(p,end,"uuid",sender,sizeof sender)!=1||strcmp(sender,driver)||
+       attr(p,end,"destuuid",dest,sizeof dest)!=1||
+       (strcmp(dest,PARENT)&&strcmp(dest,EXPORT)))return 0;
+    if(strstr(xml,"<!")||strstr(xml,"&")||
+       attr(p,end,"class",cls,sizeof cls)!=1||strcmp(cls,"invoke")||
+       attr(p,end,"serviceid",service,sizeof service)!=1||
+       strncmp(service,SVC,strlen(SVC))||
+       attr(p,end,"requestid",id,sizeof id)<0||(*id&&!safe_id(id)))return -1;
+    const char *svc=service+strlen(SVC);
+    if(!safe_id(svc))return -1;
+    p=space(end+1);
+    if(strncmp(p,"<u:",3))return -1;
+    p+=3;
+    const char *s=p;
+    while(isalnum((unsigned char)*p))p++;
+    char op[64];
+    size_t n=(size_t)(p-s);
+    if(!n||n>=sizeof op)return -1;
+    memcpy(op,s,n);op[n]=0;
+    end=strchr(p,'>');
+    if(!end)return -1;
+    char ns[128],expected[128];
+    snprintf(expected,sizeof expected,NS"%s:1",svc);
+    if(attr(p,end,"xmlns:u",ns,sizeof ns)!=1||strcmp(ns,expected))return -1;
+    struct param a[4];
+    int count=0;
+    if(end[-1]=='/')p=end+1;
+    else{
+        char close[80];
+        snprintf(close,sizeof close,"</u:%s>",op);
+        const char *closep=strstr(end+1,close);
+        if(!closep||(count=params(end+1,closep,a))<0)return -1;
+        p=closep+strlen(close);
+    }
+    char closekind[16];
+    snprintf(closekind,sizeof closekind,"</%s>",kind);
+    p=space(p);
+    if(strncmp(p,closekind,strlen(closekind))||*space(p+strlen(closekind)))return -1;
+    const char *body=NULL;
+    if(!strcmp(kind,"query")&&!strcmp(op,"QueryStateVariable")){
+        if(!strcmp(svc,"ConnectedState")&&!strcmp(dest,PARENT)&&count==1&&eq(a,count,"varName","IsConnected"))
+            body="<IsConnected>1</IsConnected>";
+        else if(!strcmp(svc,"ElectricityFlowMeter")||!strcmp(svc,"ElectricityQuantityMeter"))return 2;
+    }else if(!strcmp(kind,"action")){
+        if(!strcmp(svc,"Meter")&&!strcmp(op,"MeterGet"))return 2;
+        if(strcmp(dest,PARENT))return 0;
+        if(!strcmp(svc,"ManufacturerSpecific")&&!strcmp(op,"DeviceSpecificGet")&&count==1){
+            if(eq(a,count,"deviceIdType","0"))body="<deviceId>000000</deviceId>";
+            else if(eq(a,count,"deviceIdType","1"))body="<deviceId>LAB-ONLY</deviceId>";
+        }else if(!strcmp(svc,"Version")&&!strcmp(op,"VersionGet")&&!count)
+            body="<firmware0Version>8</firmware0Version><firmware0SubVersion>0</firmware0SubVersion>";
+        else if(!strcmp(svc,"Configuration")&&!strcmp(op,"SetConfigurationInt")&&count==3&&
+                ((eq(a,count,"paramNumber","40")&&eq(a,count,"value","10")&&eq(a,count,"size","1"))||
+                 (eq(a,count,"paramNumber","42")&&eq(a,count,"value","600")&&eq(a,count,"size","2"))))
+            body=""; /* acknowledge only; no actual hardware configuration */
+    }
+    if(!body)return 0;
+    int z=snprintf(out,cap,"<%s class=\"response\" uuid=\"%s\" destuuid=\"%s\" serviceid=\"%s\"%s%s%s>"
+                   "<u:%sResponse xmlns:u=\"%s\">%s</u:%sResponse></%s>",
+                   kind,dest,driver,service,*id?" requestid=\"":"",id,*id?"\"":"",
+                   op,expected,body,op,kind);
+    return z<0||(size_t)z>=cap?-1:1;
+}
+static int64_t now_ms(void){
+    struct timespec t;
+    if(clock_gettime(CLOCK_MONOTONIC,&t))return -1;
+    return (int64_t)t.tv_sec*1000+t.tv_nsec/1000000;
+}
+static int transmit(int fd,const char *s){
+    size_t left=strlen(s)+1;
+    int64_t end=now_ms()+2000;
+    while(left){
+        int64_t rem=end-now_ms();
+        if(rem<=0)return -1;
+        struct pollfd p={fd,POLLOUT,0};
+        if(poll(&p,1,(int)rem)<=0||!(p.revents&POLLOUT))return -1;
+        ssize_t n=send(fd,s,left,MSG_NOSIGNAL);
+        if(n<0&&(errno==EINTR||errno==EAGAIN||errno==EWOULDBLOCK))continue;
+        if(n<=0)return -1;
+        s+=n;left-=(size_t)n;
+    }
+    return 0;
+}
+static int connect_local(void){
+    struct sockaddr_in a;
+    memset(&a,0,sizeof a);a.sin_family=AF_INET;a.sin_port=htons(1337);
+    a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    int fd=socket(AF_INET,SOCK_STREAM,0);
+    if(fd<0)return -1;
+    if(fcntl(fd,F_SETFL,O_NONBLOCK)<0)goto fail;
+    if(connect(fd,(struct sockaddr*)&a,sizeof a)<0){
+        if(errno!=EINPROGRESS)goto fail;
+        struct pollfd p={fd,POLLOUT,0};int error=0;socklen_t len=sizeof error;
+        if(poll(&p,1,2000)<=0||getsockopt(fd,SOL_SOCKET,SO_ERROR,&error,&len)||error)goto fail;
+    }
+    return fd;
+fail:close(fd);return -1;
+}
+static int live(unsigned seconds){
+    char host[100],driver[128],msg[1024],response[1024],chunk[2048];
+    if(gethostname(host,sizeof host)||!memchr(host,0,sizeof host)||!safe_id(host))return 1;
+    snprintf(driver,sizeof driver,"%s:hdrv_p1",host);
+    int fd=connect_local();
+    if(fd<0){fprintf(stderr,"Cannot connect to local BoxTalk\n");return 1;}
+    char *frame=malloc(CAP+1);
+    if(!frame){close(fd);return 1;}
+    snprintf(msg,sizeof msg,"<discovery nts=\"ssdp:connect\" uuid=\""ROOT"\" type=\""DEV"hdrv_zwave\" version=\"v\" eofMarker=\"NULL\" sessionKey=\"%ld-%ld\"></discovery>",(long)getpid(),(long)time(NULL));
+    int rc=1,announced=0,overflow=0,first=1;
+    size_t used=0,received=0;
+    unsigned requests=0,replies=0,withheld=0;
+    if(transmit(fd,msg))goto done;
+    /* Observe existing discovery first. Do not announce if any of our UUIDs
+     * is already present on this hub. No reconnects, no repeated discovery. */
+    int64_t start=now_ms(),until=start+3000,deadline=until+(int64_t)seconds*1000;
+    for(;;){
+        if(stopped||received>=LIMIT)break;
+        int64_t t=now_ms();
+        if(t<0||t>=deadline)break;
+        if(!announced&&t>=until){
+            if(transmit(fd,alive))goto done;
+            announced=1;puts("ANNOUNCED: registration-only; no energy samples");fflush(stdout);
+        }
+        struct pollfd p={fd,POLLIN,0};int n=poll(&p,1,200);
+        if(n<0&&errno==EINTR)continue;
+        if(n<0)goto done;
+        if(!n)continue;
+        if(!(p.revents&POLLIN))goto done;
+        ssize_t r=recv(fd,chunk,sizeof chunk,0);
+        if(r<0&&(errno==EAGAIN||errno==EINTR))continue;
+        if(r<=0)goto done;
+        for(ssize_t i=0;i<r;i++){
+            received++;
+            if(chunk[i]){
+                if(used<CAP&&!overflow)frame[used++]=chunk[i];else overflow=1;
+                continue;
+            }
+            if(overflow){fprintf(stderr,"Oversized frame; aborting\n");goto done;}
+            frame[used]=0;
+            const char *xml=frame;
+            if(first){const char *x=strchr(frame,'<');if(x)xml=x;first=0;}
+            if(!announced&&(strstr(xml,ROOT)||strstr(xml,PARENT)||strstr(xml,EXPORT))){
+                fprintf(stderr,"Existing probe identity found; refusing discovery\n");goto done;
+            }
+            if(announced){
+                int result=respond(xml,driver,response,sizeof response);
+                if(strstr(xml,PARENT)||strstr(xml,EXPORT)){
+                    /* Only record bounded traffic involving the lab IDs. */
+                    if(++requests>128){fprintf(stderr,"Request budget exceeded\n");goto done;}
+                    printf("RX %s\n",xml);
+                    if(result==1){
+                        printf("TX %s\n",response);
+                        if(transmit(fd,response))goto done;
+                        replies++;
+                    }else if(result==2){puts("WITHHELD: measurement request");withheld++;}
+                    else if(result<0)puts("REJECTED: malformed request");
+                    else puts("IGNORED: unsupported message");
+                    fflush(stdout);
+                }
+            }
+            used=0;
+        }
+    }
+    rc=announced&&requests>0?0:1;
+done:
+    if(announced){
+        (void)transmit(fd,"<discovery nts=\"ssdp:byebye\" uuid=\""ROOT"\"></discovery>");
+    }
+    close(fd);free(frame);
+    printf("DONE announced=%d frames=%u replies=%u withheld=%u (persistent registration may remain)\n",announced,requests,replies,withheld);
+    return rc;
+}
+static int selftest(void){
+    char out[1024],wire[1024];
+    const char *driver="fixture:hdrv_p1";
+    const char *fmt="<%s class=\"invoke\" uuid=\"%s\" destuuid=\"%s\" serviceid=\""SVC"%s\" requestid=\"lab-1\"><u:%s xmlns:u=\""NS"%s:1\">%s</u:%s></%s>";
+    struct testcase {const char *kind,*sender,*dest,*svc,*op,*body,*expect;int result;};
+    const struct testcase tests[]={
+        {"query",driver,PARENT,"ConnectedState","QueryStateVariable","<varName>IsConnected</varName>","<IsConnected>1</IsConnected>",1},
+        {"action",driver,PARENT,"ManufacturerSpecific","DeviceSpecificGet","<deviceIdType>0</deviceIdType>","<deviceId>000000</deviceId>",1},
+        {"action",driver,PARENT,"ManufacturerSpecific","DeviceSpecificGet","<deviceIdType>1</deviceIdType>","<deviceId>LAB-ONLY</deviceId>",1},
+        {"action",driver,PARENT,"Version","VersionGet","","firmware0Version",1},
+        {"action",driver,PARENT,"Configuration","SetConfigurationInt","<paramNumber>40</paramNumber><value>10</value><size>1</size>","SetConfigurationIntResponse",1},
+        {"action",driver,PARENT,"Configuration","SetConfigurationInt","<paramNumber>42</paramNumber><value>600</value><size>2</size>","SetConfigurationIntResponse",1},
+        {"action",driver,PARENT,"Configuration","SetConfigurationInt","<paramNumber>99</paramNumber><value>1</value><size>1</size>",NULL,0},
+        {"action",driver,PARENT,"Meter","MeterGet","<scale>0</scale>",NULL,2},
+        {"query",driver,EXPORT,"ElectricityFlowMeter","QueryStateVariable","<varName>CurrentElectricityFlow</varName>",NULL,2},
+        {"query",driver,EXPORT,"ElectricityQuantityMeter","QueryStateVariable","<varName>CurrentElectricityQuantity</varName>",NULL,2},
+        {"query","other:hdrv_p1",PARENT,"ConnectedState","QueryStateVariable","<varName>IsConnected</varName>",NULL,0},
+        {"query",driver,"real-device","ConnectedState","QueryStateVariable","<varName>IsConnected</varName>",NULL,0},
+        {"action",driver,PARENT,"ManufacturerSpecific","DeviceSpecificGet","<deviceIdType>0</deviceIdType><deviceIdType>1</deviceIdType>",NULL,-1},
+    };
+    for(size_t i=0;i<sizeof tests/sizeof tests[0];i++){
+        const struct testcase *x=&tests[i];
+        snprintf(wire,sizeof wire,fmt,x->kind,x->sender,x->dest,x->svc,x->op,x->svc,x->body,x->op,x->kind);
+        int r=respond(wire,driver,out,sizeof out);
+        if(r!=x->result||(r==1&&(!strstr(out,x->expect)||!strstr(out,"requestid=\"lab-1\"")))){
+            fprintf(stderr,"selftest %zu failed (%d)\n",i,r);return 1;
+        }
+    }
+    puts("registration probe self-tests passed (13 cases; no network)");
+    return 0;
+}
+int main(int argc,char **argv){
+    if(argc==2&&!strcmp(argv[1],"--self-test"))return selftest();
+    if(argc!=4||strcmp(argv[1],"--live-registration")||strcmp(argv[2],"--ack-persistent-device")){
+        fprintf(stderr,"Usage: %s --self-test | --live-registration --ack-persistent-device SECONDS (10-120)\n",argv[0]);return 2;
+    }
+    char *end;long seconds=strtol(argv[3],&end,10);
+    if(!*argv[3]||*end||seconds<10||seconds>120)return 2;
+    signal(SIGINT,halt);signal(SIGTERM,halt);signal(SIGPIPE,SIG_IGN);
+    return live((unsigned)seconds);
+}
