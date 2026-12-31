@@ -72,18 +72,17 @@ in the real EcoFlow daemon. No battery measurements participate.
 5. Port just the verified protocol to the existing C daemon with explicit
    opt-in, persistent counter continuity, rollback, and guarded installer.
 
-Current status: offline fixture and registration-probe mock tests only.
-Neither compatibility with the actual driver nor safe production measurement
-ingestion is established.
+Current status: real registration and capability discovery observed; production
+measurement ingestion is not established. See trial notes below.
 
 ## Registration-only C probe
 
 `probe.c` is a separate, deliberately incomplete experiment. It can respond
 to connection status, synthetic product/version/serial identification and
-the two observed report-configuration actions. It deliberately withholds
+the two observed report-configuration actions. In registration-only mode it deliberately withholds
 every MeterGet and electricity measurement query, never sends notify
 messages, never invokes configuration or RRD actions and never accesses
-EcoFlow. It cannot provide actual solar production.
+EcoFlow. Registration-only mode cannot provide actual solar production.
 
 Run the offline C self-tests and loopback mock hub (Mac/Linux only):
 
@@ -125,8 +124,8 @@ reannouncing or enabling solar.
 
 Host checks: 17 parser/response cases, CLI rejection, identity collision
 refusal, fragmented/coalesced query traffic, withheld telemetry and byebye
-tested with a fake loopback hub. Native ARM build and real Toon registration
-remain untested.
+tested with a fake loopback hub. The initial ARM build and registration were subsequently tested on Toon,
+as described below.
 
 ### First Toon registration trial (2026-12-31)
 
@@ -142,3 +141,48 @@ with metadata. The first trial did not produce the lab UUID in the on-disk
 hdrv_p1 configuration. An in-memory registration may still exist: the
 collision guard remains enabled; do not bypass it. Successful initialization
 and solar assignment have not yet been demonstrated.
+
+### Measured-query trial (not a production integration)
+
+A subsequent on-device trial confirmed the virtual device's targeted
+GetMeasureCapabilities response included analogElec and analogSolar.
+A SetSensorConfiguration response initially returned success, but the
+device was subsequently absent and a later request returned unknown device.
+The physical P1 adapter retained measureTypes 18. Withheld measurements
+or the short-lived probe may have contributed; the cause is not proven.
+
+The separate `--live-measurements` mode answers the captured electricity
+QueryStateVariable requests with the existing daemon's solar power and
+**durably checkpointed** cumulative solar Wh. The parent/import channel is
+zero by design for this export-only solar meter; it is not household
+consumption. This mode does not poll Modbus, fabricate solar readings,
+send unsolicited notifications or answer MeterGet with guessed units.
+It still acknowledges the two observed configuration requests without
+configuring any hardware. Neither mode invokes SetSensorConfiguration
+or writes configuration/RRD files, although Toon itself may change
+configuration or record measurements as a result of registering a meter.
+
+Before the trial: check no probe or other experimental publisher is
+running, disable legacy Solar Panel polling and ensure the GUI has
+reloaded that setting, keep backups and verify normal P1/gas readings.
+Run only the existing read-only EcoFlow service. Do not assign analogSolar
+during this trial. The measurement mode additionally refuses a persisted
+lab UUID, unverifiable legacy settings, a missing/stale (>120s) or partial
+snapshot, counter mismatch, or counter regression during a measurement
+request. Native publication mode is rejected even when its last send
+failed. The snapshot reader expects the daemon's exact compact schema 1
+field layout and the matching STREAM1 state. The durable counter may lag
+the live adjusted counter until the next checkpoint. No offset is applied.
+
+    /tmp/toon-ecoflow-meter-probe --check-snapshot
+    /tmp/toon-ecoflow-meter-probe --live-measurements --ack-persistent-device 120
+
+The check is offline and read-only; the live experiment may create device
+records. It answers only the local hdrv_p1 and its own UUIDs, and exits
+with best-effort byebye on a bad measurement request sample. Verify
+configuration, P1 readings and the probe log afterward. Do not run
+automatic retries or change existing solar assignments. This is a
+registration-stability test, not yet proof that native solar accounting
+will work. Host tests cover actual response framing, durable totals,
+freshness, topology/counter checks, a competing publisher and malformed
+samples. ARM build and real Toon measured-query validation remain pending.
