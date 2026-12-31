@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * BoxTalk experiment. Optional measured query replies; no RRD calls or sensor assignments.
+ * BoxTalk experiment. Optional measured query replies; no direct RRD calls; explicitly opted-in solar assignment trial.
  * Discovery CAN change persistent Toon device configuration.
  */
 #define _POSIX_C_SOURCE 200809L
@@ -248,7 +248,10 @@ static int connect_local(void){
     return fd;
 fail:close(fd);return -1;
 }
-static int live(unsigned seconds,int measurements){
+#include "assignment.h"
+static int live(unsigned seconds,int measurements,int assign){
+    struct assignment a={{0},0,0};
+    if(assign&&!assignment_disk(&a,1))return 1;
     struct meter_sample sample={0,0,0,0,0,0.0};
     if(measurements&&(!unassigned()||load_sample(&sample)))return 1;
     char host[100],driver[128],msg[1024],response[1024],chunk[2048];
@@ -266,10 +269,31 @@ static int live(unsigned seconds,int measurements){
     /* Observe existing discovery first. Do not announce if any of our UUIDs
      * is already present on this hub. No reconnects, no repeated discovery. */
     int64_t start=now_ms(),until=start+3000,deadline=until+(int64_t)seconds*1000;
+    int64_t control_deadline=0,guard_at=0,notify_at=0;
     for(;;){
         if(stopped||received>=LIMIT)break;
         int64_t t=now_ms();
         if(t<0||t>=deadline)break;
+        if(assign&&t>=guard_at){
+            if(!assignment_disk(&a,0))goto done;
+            guard_at=t+1000;
+        }
+        if(assign&&a.phase>0&&a.phase<4&&t>=control_deadline){
+            fprintf(stderr,"Assignment response timed out; inspect actual sensor configuration\n");goto done;
+        }
+        if(assign&&a.phase==4&&t>=notify_at){
+            struct meter_sample next={0,0,0,0,0,0.0};
+            if(!assignment_disk(&a,0)||load_sample(&next)||!sample_follows(&sample,&next))goto done;
+            sample=next;
+            /* Actual export only; the engine owns solar routing and history. */
+            snprintf(msg,sizeof msg,"<notify uuid=\""EXPORT"\" serviceid=\""SVC"ElectricityFlowMeter\">"
+               "<CurrentElectricityFlow>%.3f</CurrentElectricityFlow></notify>",sample.watts);
+            printf("SOLAR TX %s\n",msg);if(transmit(fd,msg))goto done;
+            snprintf(msg,sizeof msg,"<notify uuid=\""EXPORT"\" serviceid=\""SVC"ElectricityQuantityMeter\">"
+               "<CurrentElectricityQuantity>%"PRId64"</CurrentElectricityQuantity></notify>",sample.wh);
+            printf("SOLAR TX %s\n",msg);if(transmit(fd,msg))goto done;
+            fflush(stdout);notify_at=t+30000;
+        }
         if(!announced&&t>=until){
             if(measurements&&(!unassigned()||load_sample(&sample)))goto done;
             if(transmit(fd,alive))goto done;
@@ -297,10 +321,15 @@ static int live(unsigned seconds,int measurements){
                 fprintf(stderr,"Existing probe identity found; refusing discovery\n");goto done;
             }
             if(announced){
+                if(assign&&a.phase>0&&a.phase<4){
+                    int step=assignment_step(fd,xml,driver,&a);
+                    if(step<0){fprintf(stderr,"Assignment verification failed; inspect actual sensor configuration\n");goto done;}
+                    if(step>0)control_deadline=now_ms()+15000;
+                }
                 int result=respond(xml,driver,response,sizeof response,NULL);
                 if(measurements&&result==2&&!strncmp(space(xml),"<query ",7)){
                     struct meter_sample next={0,0,0,0,0,0.0};
-                    if(!unassigned()||load_sample(&next)||!sample_follows(&sample,&next)){
+                    if(!(assign?assignment_disk(&a,0):unassigned())||load_sample(&next)||!sample_follows(&sample,&next)){
                         fprintf(stderr,"Measurement unavailable or changed identity; ending trial\n");goto done;
                     }
                     sample=next;
@@ -314,6 +343,19 @@ static int live(unsigned seconds,int measurements){
                         printf("TX %s\n",response);
                         if(transmit(fd,response))goto done;
                         replies++;
+                        if(assign&&a.phase==0){
+                            /* Four distinct measured replies: both channels and
+                             * both units from the observed initialization. */
+                            if(strstr(response,"<CurrentElectricityFlow>"))
+                                a.queries|=strstr(response,"uuid=\""PARENT"\"")?1u:4u;
+                            if(strstr(response,"<CurrentElectricityQuantity>"))
+                                a.queries|=strstr(response,"uuid=\""PARENT"\"")?2u:8u;
+                            if(a.queries==15u){
+                                if(!assignment_disk(&a,0))goto done;
+                                a.phase=1;control_deadline=now_ms()+15000;
+                                if(control_send(fd,driver,"GetSensorConfiguration",""))goto done;
+                            }
+                        }
                     }else if(result==2){puts("WITHHELD: measurement request");withheld++;}
                     else if(result<0)puts("REJECTED: malformed request");
                     else puts("IGNORED: unsupported message");
@@ -323,8 +365,9 @@ static int live(unsigned seconds,int measurements){
             used=0;
         }
     }
-    rc=announced&&replies>0?0:1;
+    rc=announced&&replies>0&&(!assign||a.phase==4)?0:1;
 done:
+    if(assign)printf("ASSIGNMENT phase=%d (4=verified live; no automatic rollback)\n",a.phase);
     if(announced){
         (void)transmit(fd,"<discovery nts=\"ssdp:byebye\" uuid=\""ROOT"\"></discovery>");
     }
@@ -383,11 +426,11 @@ int main(int argc,char **argv){
         printf("Fresh sample: %.3f W, durable %"PRId64" Wh (no network)\n",sample.watts,sample.wh);
         return 0;
     }
-    if(argc!=4||(strcmp(argv[1],"--live-registration")&&strcmp(argv[1],"--live-measurements"))||strcmp(argv[2],"--ack-persistent-device")){
-        fprintf(stderr,"Usage: %s --self-test | --check-snapshot | --live-registration/--live-measurements --ack-persistent-device SECONDS (10-120)\n",argv[0]);return 2;
+    if(argc!=4||(strcmp(argv[1],"--live-registration")&&strcmp(argv[1],"--live-measurements")&&strcmp(argv[1],"--live-solar-assignment"))||strcmp(argv[2],"--ack-persistent-device")){
+        fprintf(stderr,"Usage: %s --self-test | --check-snapshot | --live-registration/--live-measurements/--live-solar-assignment --ack-persistent-device SECONDS (10-120)\n",argv[0]);return 2;
     }
     char *end;long seconds=strtol(argv[3],&end,10);
     if(!*argv[3]||*end||seconds<10||seconds>120)return 2;
     signal(SIGINT,halt);signal(SIGTERM,halt);signal(SIGPIPE,SIG_IGN);
-    return live((unsigned)seconds,!strcmp(argv[1],"--live-measurements"));
+    return live((unsigned)seconds,strcmp(argv[1],"--live-registration")!=0,!strcmp(argv[1],"--live-solar-assignment"));
 }
