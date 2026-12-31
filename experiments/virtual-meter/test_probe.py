@@ -143,15 +143,22 @@ class ProbeTest(unittest.TestCase):
         self.config.write_text("<Config>"+device(PHYSICAL, physical_mask)+
                                (device(PARENT, 64) if solar else "")+"</Config>")
 
-    def assignment_dialogue(self, fail=False, bad_disk=False, unexpected=False, assigned=False):
+    def assignment_dialogue(self, fail=False, bad_disk=False, unexpected=False, assigned=False,
+                            async_meter=False, invalid_sample=False, changed_after=False):
         self.fixture()
         self.assignment_config()
         server = self.hub()
-        p = self.launch("--live-solar-assignment")
+        p = self.launch("--live-meter-get" if async_meter else "--live-solar-assignment")
         with server.accept()[0] as client, client.makefile("rb") as stream:
             client.settimeout(8)
             self.assertEqual(self.read_frame(stream).get("nts"), "ssdp:connect")
             self.assertEqual(self.read_frame(stream).get("nts"), "ssdp:alive")
+            def meter(dest, scale, sender=DRIVER, extra="", request_id=""):
+                return (f'<action class="invoke" uuid="{sender}" destuuid="{dest}" serviceid="{SERVICE}Meter"{request_id}>'
+                        f'<u:MeterGet xmlns:u="{NS}Meter:1"><scale>{scale}</scale>{extra}</u:MeterGet></action>\0').encode()
+            if async_meter:
+                # A pre-assignment request is not allowed to publish.
+                client.sendall(meter(EXPORT, 2))
             for dest in (PARENT, EXPORT):
                 for key in ("Flow", "Quantity"):
                     svc = "Electricity"+key+"Meter"
@@ -181,20 +188,74 @@ class ProbeTest(unittest.TestCase):
             self.assertEqual(len(devices), 1)
             self.assertEqual(devices[0].findtext("deviceUuid"), PARENT)
             self.assertEqual(devices[0].findtext("sensors/sensor"), "analogSolar")
+            if async_meter:
+                # Native reinitialization may issue MeterGet while the
+                # assignment handshake is in flight. No early notification.
+                client.sendall(meter(EXPORT, 0) + meter(EXPORT, 0))
             reply("SetSensorConfiguration", "<success>true</success>")
             self.assertEqual(self.read_frame(stream)[0].tag, "{"+NS+"default:1}GetSensorConfiguration")
             self.assignment_config(solar=True)
             reply("GetSensorConfiguration", physical+block(PARENT, ["analogSolar"]))
-            for key, value in (("Flow", "183.500"), ("Quantity", "84")):
+            def notification(dest, key, value):
                 notify = self.read_frame(stream)
                 self.assertEqual(notify.tag, "notify")
-                self.assertEqual(notify.get("uuid"), EXPORT)
+                self.assertEqual(notify.get("uuid"), dest)
+                self.assertEqual(notify.get("serviceid"), SERVICE+"Electricity"+key+"Meter")
+                self.assertIsNone(notify.get("destuuid"))
                 self.assertEqual(notify.findtext("CurrentElectricity"+key), value)
+            if async_meter:
+                notification(EXPORT, "Quantity", "84")
+                # Repeated, unsupported or forged actions cannot generate
+                # an acknowledgement or a report. A valid action is a marker.
+                client.sendall(meter(EXPORT, 1) + meter(EXPORT, 2, sender="other:hdrv_p1")
+                               + meter(PHYSICAL, 2) + meter(EXPORT, 2, extra="<scale>0</scale>")
+                               + meter(EXPORT, 2, extra="<rateType>2</rateType>")
+                               + meter(EXPORT, 2, extra="<timeout>10</timeout>")
+                               + meter(EXPORT, 0, request_id=' requestid="q1"')
+                               + meter(PARENT, 2))
+                notification(EXPORT, "Flow", "183.500")
+                notification(PARENT, "Flow", "0.000")
+                client.sendall(meter(PARENT, 0))
+                notification(PARENT, "Quantity", "0")
+                # Re-read fresh telemetry and durable counter for each batch.
+                now = int(time.time())
+                updated = json.loads(self.snapshot.read_text())
+                updated.update(sampledAt=now, rawSolarWh=4127, adjustedSolarWh=88, pvPowerW=201.25)
+                self.snapshot.write_text(json.dumps(updated, separators=(",", ":")))
+                self.state.write_text(f"STREAM1 123 5 4127 88 {now} 0\n")
+                client.sendall(meter(EXPORT, 0))
+                notification(EXPORT, "Quantity", "88")
+                if invalid_sample or changed_after:
+                    if invalid_sample:
+                        self.snapshot.write_text("{}")
+                    else:
+                        self.assignment_config(16, solar=True)
+                    client.sendall(meter(EXPORT, 2))
+                    self.assertEqual(self.read_frame(stream).get("nts"), "ssdp:byebye")
+                    stdout, stderr = p.communicate(timeout=6)
+                    self.assertNotEqual(p.returncode, 0)
+                    self.assertEqual(stdout.count(b"METER TX "), 5)
+                    return
+            else:
+                for key, value in (("Flow", "183.500"), ("Quantity", "84")):
+                    notification(EXPORT, key, value)
             p.terminate()
             self.assertEqual(self.read_frame(stream).get("nts"), "ssdp:byebye")
             stdout, stderr = p.communicate(timeout=6)
             self.assertEqual(p.returncode, 0, (stdout, stderr))
             self.assertIn(b"VERIFIED:", stdout)
+
+    def test_async_meter_get(self):
+        self.assignment_dialogue(async_meter=True)
+
+    def test_async_meter_get_refuses_invalid_snapshot(self):
+        self.assignment_dialogue(async_meter=True, invalid_sample=True)
+
+    def test_async_meter_get_refuses_changed_physical_assignment(self):
+        self.assignment_dialogue(async_meter=True, changed_after=True)
+
+    def test_async_meter_get_refuses_wrong_live_configuration(self):
+        self.assignment_dialogue(async_meter=True, fail=True)
 
     def test_assignment_success(self):
         self.assignment_dialogue()

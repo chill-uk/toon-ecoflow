@@ -231,3 +231,72 @@ the solar logger received data. Verify native RRDs and solar API separately.
 Do not rerun with a persisted virtual device. ARM build and on-device
 assignment/notification validation are pending; mock hub tests exercise
 the full exchange and refusal cases.
+
+### Asynchronous MeterGet trial — disassembly findings
+
+The on-device assignment experiment reached phase 4, with physical P1
+electricity/gas unchanged, but the solar API did not update. The lab
+assignment was not present in the saved P1 configuration afterward.
+Earlier Python fixture MeterGet response bodies were hypotheses, **not**
+the native protocol.
+
+Read-only ARM disassembly of the supplied Toon 1 binaries establishes:
+
+| Component / virtual address | Observed behavior |
+| --- | --- |
+| hdrv_p1 `zwave_sendMeterGet` 0x68f4c | Sends scale 0 (quantity) or 2 (flow) via hcom_sendFreeMsg, not a correlated async request. |
+| hdrv_zwave `bxt_meter_get` 0x22564 | Parses scale and optional rateType, calls CC_meter_get_v4 at 0x2260c and returns 0, without constructing MeterGetResponse. |
+| libhcb_drv `hdrv_handleMsg` 0xb630 | Dispatches the action and optional post-handler; no automatic action acknowledgement. The hdrv_zwave handler at 0x232c4 only updates timing state and returns. |
+| hdrv_p1 `queryStatevar` 0x509dc | Installs a notify handler before issuing its separately correlated QueryStateVariable request. |
+| libhcb_drv `hdrv_addNotifyHandler` 0xcc14, `hdrv_subscribeByUuid` 0xbef4 | Sends a subscription for a device UUID and service; no device-side subscription acknowledgement is required. |
+| hcb_comm `process_subscribe_msg_L4` 0x20320, `process_notify_msg_L1` 0x205d4 | Hub manages subscriptions and fans out notifications by sender UUID and service, without destuuid. |
+| libhcb_drv `svar_setValue` 0x27750, `_hdrv_notifyValue` 0x23d04 | Builds a state-variable notify using the device UUID, service ID and variable value. |
+| hdrv_zwave `CC_meter` 0x16268, `handledMeterReportValueDeviceSpecific` 0x12ed0 | Special electric export scale-0 branch multiplies kWh by 1000 (0x12fd0) before publishing quantity; scale-2 branch splits signed flow across import/export channels (0x12fec–0x13178). |
+| hdrv_p1 `handleQuantitySvar` 0x4cb48, `handleElecFlowTotalImportExport` 0x4ecc4 | Consumes state-variable values (integer Wh and W), including notifications; quantity path uses getQuantityChange. |
+
+Addresses are virtual addresses in these specific binaries, not portable
+offsets. BoxTalk shared-library templates independently confirm subscribe
+and notify framing. Relevant SHA-256 fingerprints:
+
+- hdrv_p1: `2bb0b6af4812860af6ac2c8116ff53dc94d7f28fc49086a496d50a5185c3d9c9`
+- hdrv_zwave: `264850c87f1e218a9d0c5c5dd2cd7187703361df3a0087ffbe7468f4b58f8119`
+- hcb_comm: `4460a4c91d45d0c57b1a64ff7967ce48f9e96669237300ba98019d5ff7a70e8d`
+- libhcb_drv.so.1: `d70aa20f945e3e2c7ef66a02b88f3e38dd4abb1997b482ed00b1c16b1353d624`
+- libhcb_boxtalk.so.1: `526f3f5bccd2f4264393e425ad6cd82439f4c34038f41b7337618be1e46d9948`
+
+The new opt-in `--live-meter-get --ack-persistent-device SECONDS` mode
+keeps the existing assignment handshake and fresh-sample validation.
+It queues only the observed uncorrelated MeterGet requests from local
+hdrv_p1 to the two lab UUIDs, coalesces pending requests, and completes
+them after the phase-4 readback. Scale 0 emits the requested channel's
+quantity; scale 2 emits export W and zero virtual import W. The parent
+zero is a virtual export-only model, never a physical P1 reading.
+Quantity is the existing durable Wh counter, not kWh or raw lifetime
+solar, and is not multiplied again. No battery measurements participate.
+No MeterGetResponse or periodic unsolicited report is sent in this mode.
+Unrecognized scales, request IDs, extra parameters and other devices
+cannot trigger a report. A bad sample or changed disk assignment stops
+the trial. The native forwarding/subscription mechanism is verified,
+but acceptance of this virtual meter's notifications by the real
+hdrv_p1 and native accounting remains unverified. In particular, the
+native driver's default rateType behavior is device-type-specific,
+so this mode does not claim general Z-Wave meter emulation.
+
+The old experimental modes retain their existing behavior. This mode is
+still bounded, explicitly opted in, not installed or started automatically,
+and does not directly edit configuration or RRD files. A live run can
+nevertheless change native assignments and history via Toon itself.
+Do not run it on a live Toon until backups, the original physical
+assignment, and the absence of competing publishers are verified.
+
+Offline checks from the repository root (not on Toon):
+
+    python3 -m unittest discover -s experiments/virtual-meter -v
+    sh experiments/virtual-meter/build-toon1.sh
+
+The mock hub checks the action/notification distinction, pre-assignment
+suppression, request coalescing, channel/units, invalid requests, fresh
+data reload, and physical assignment and sample failure guards. The
+macOS feature macro is enabled before any system header, with an
+MSG_NOSIGNAL fallback when SIGPIPE is ignored. Real ARM/Darwin builds
+and native solar API/RRD acceptance must be validated separately.

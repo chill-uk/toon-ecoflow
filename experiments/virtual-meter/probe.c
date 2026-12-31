@@ -2,6 +2,11 @@
  * BoxTalk experiment. Optional measured query replies; no direct RRD calls; explicitly opted-in solar assignment trial.
  * Discovery CAN change persistent Toon device configuration.
  */
+#ifdef __APPLE__
+#ifndef _DARWIN_C_SOURCE
+#define _DARWIN_C_SOURCE 1
+#endif
+#endif
 #define _POSIX_C_SOURCE 200809L
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -16,6 +21,11 @@
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
+
+/* SIGPIPE is ignored in main; Darwin may not expose MSG_NOSIGNAL. */
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0
+#endif
 
 #include "sample.h"
 
@@ -127,7 +137,10 @@ static int metadata(struct param a[6],int count,const char *id){
 }
 /* Return 1: reply, 0: ignore, -1: malformed targeted request, 2: intentionally
  * withheld measurement. Only the exact hdrv_p1 sender and our IDs qualify. */
-static int respond(const char *xml,const char *driver,char *out,size_t cap,const struct meter_sample *sample){
+enum meter_request { METER_NONE=0, METER_IMPORT_WH=1, METER_EXPORT_WH=2, METER_FLOW=4 };
+static int respond(const char *xml,const char *driver,char *out,size_t cap,const struct meter_sample *sample,
+                   unsigned *meter){
+    if(meter)*meter=METER_NONE;
     const char *p=space(xml);
     const char *kind=NULL;
     if(!strncmp(p,"<query ",7)){kind="query";p+=7;}
@@ -174,6 +187,7 @@ static int respond(const char *xml,const char *driver,char *out,size_t cap,const
     snprintf(closekind,sizeof closekind,"</%s>",kind);
     p=space(p);
     if(strncmp(p,closekind,strlen(closekind))||*space(p+strlen(closekind)))return -1;
+    int raw_count=count;
     count=metadata(a,count,id);
     if(count<0)return -1;
     const char *body=NULL;
@@ -194,7 +208,18 @@ static int respond(const char *xml,const char *driver,char *out,size_t cap,const
             body=measured;
         }
     }else if(!strcmp(kind,"action")){
-        if(!strcmp(svc,"Meter")&&!strcmp(op,"MeterGet"))return 2;
+        if(!strcmp(svc,"Meter")&&!strcmp(op,"MeterGet")){
+            /* The captured native action has no request ID and only scale.
+             * It completes via state-variable notifications, not a response. */
+            if(meter){
+                if(*id||count!=1||raw_count!=1)return -1;
+                if(eq(a,count,"scale","2"))*meter=METER_FLOW;
+                else if(eq(a,count,"scale","0"))
+                    *meter=!strcmp(dest,EXPORT)?METER_EXPORT_WH:METER_IMPORT_WH;
+                else return -1;
+            }
+            return 2;
+        }
         if(strcmp(dest,PARENT))return 0;
         if(!strcmp(svc,"ManufacturerSpecific")&&!strcmp(op,"DeviceSpecificGet")&&count==1){
             if(eq(a,count,"deviceIdType","0"))body="<deviceId>000000</deviceId>";
@@ -249,7 +274,29 @@ static int connect_local(void){
 fail:close(fd);return -1;
 }
 #include "assignment.h"
-static int live(unsigned seconds,int measurements,int assign){
+/* A native scale-2 report updates both channels: export magnitude and
+ * zero import. Scale-0 reports update the requested channel in Wh.
+ * No action response: hdrv_p1 sends MeterGet without request correlation. */
+static int meter_notify(int fd,unsigned request,const struct meter_sample *sample){
+    char msg[256];
+    if(request&METER_FLOW){
+        snprintf(msg,sizeof msg,"<notify uuid=\""EXPORT"\" serviceid=\""SVC"ElectricityFlowMeter\">"
+            "<CurrentElectricityFlow>%.3f</CurrentElectricityFlow></notify>",sample->watts);
+        printf("METER TX %s\n",msg);if(transmit(fd,msg))return -1;
+        snprintf(msg,sizeof msg,"<notify uuid=\""PARENT"\" serviceid=\""SVC"ElectricityFlowMeter\">"
+            "<CurrentElectricityFlow>0.000</CurrentElectricityFlow></notify>");
+        printf("METER TX %s\n",msg);if(transmit(fd,msg))return -1;
+    }
+    const unsigned quantities[]={METER_IMPORT_WH,METER_EXPORT_WH};
+    for(unsigned i=0;i<2;i++)if(request&quantities[i]){
+        snprintf(msg,sizeof msg,"<notify uuid=\"%s\" serviceid=\""SVC"ElectricityQuantityMeter\">"
+            "<CurrentElectricityQuantity>%"PRId64"</CurrentElectricityQuantity></notify>",
+            i?EXPORT:PARENT,i?sample->wh:INT64_C(0));
+        printf("METER TX %s\n",msg);if(transmit(fd,msg))return -1;
+    }
+    fflush(stdout);return 0;
+}
+static int live(unsigned seconds,int measurements,int assign,int async_meter){
     struct assignment a={{0},0,0};
     if(assign&&!assignment_disk(&a,1))return 1;
     struct meter_sample sample={0,0,0,0,0,0.0};
@@ -264,7 +311,7 @@ static int live(unsigned seconds,int measurements,int assign){
     snprintf(msg,sizeof msg,"<discovery nts=\"ssdp:connect\" uuid=\""ROOT"\" type=\""DEV"hdrv_zwave\" version=\"v\" eofMarker=\"NULL\" sessionKey=\"%ld-%ld\"></discovery>",(long)getpid(),(long)time(NULL));
     int rc=1,announced=0,overflow=0,first=1;
     size_t used=0,received=0;
-    unsigned requests=0,replies=0,withheld=0;
+    unsigned requests=0,replies=0,withheld=0,pending=0,completed=0;
     if(transmit(fd,msg))goto done;
     /* Observe existing discovery first. Do not announce if any of our UUIDs
      * is already present on this hub. No reconnects, no repeated discovery. */
@@ -281,7 +328,16 @@ static int live(unsigned seconds,int measurements,int assign){
         if(assign&&a.phase>0&&a.phase<4&&t>=control_deadline){
             fprintf(stderr,"Assignment response timed out; inspect actual sensor configuration\n");goto done;
         }
-        if(assign&&a.phase==4&&t>=notify_at){
+        if(async_meter&&a.phase==4&&pending){
+            struct meter_sample next={0,0,0,0,0,0.0};
+            if(!assignment_disk(&a,0)||load_sample(&next)||!sample_follows(&sample,&next)){
+                fprintf(stderr,"MeterGet completion refused: sample or configuration changed\n");goto done;
+            }
+            sample=next;
+            if(meter_notify(fd,pending,&sample))goto done;
+            pending=0;completed++;
+        }
+        if(assign&&!async_meter&&a.phase==4&&t>=notify_at){
             struct meter_sample next={0,0,0,0,0,0.0};
             if(!assignment_disk(&a,0)||load_sample(&next)||!sample_follows(&sample,&next))goto done;
             sample=next;
@@ -297,7 +353,7 @@ static int live(unsigned seconds,int measurements,int assign){
         if(!announced&&t>=until){
             if(measurements&&(!unassigned()||load_sample(&sample)))goto done;
             if(transmit(fd,alive))goto done;
-            announced=1;puts(measurements?"ANNOUNCED: measured query replies only":"ANNOUNCED: registration-only; no energy samples");fflush(stdout);
+            announced=1;puts(async_meter?"ANNOUNCED: measured queries and guarded asynchronous MeterGet":measurements?"ANNOUNCED: measured query replies only":"ANNOUNCED: registration-only; no energy samples");fflush(stdout);
         }
         struct pollfd p={fd,POLLIN,0};int n=poll(&p,1,200);
         if(n<0&&errno==EINTR)continue;
@@ -326,14 +382,15 @@ static int live(unsigned seconds,int measurements,int assign){
                     if(step<0){fprintf(stderr,"Assignment verification failed; inspect actual sensor configuration\n");goto done;}
                     if(step>0)control_deadline=now_ms()+15000;
                 }
-                int result=respond(xml,driver,response,sizeof response,NULL);
+                unsigned meter=0;
+                int result=respond(xml,driver,response,sizeof response,NULL,async_meter?&meter:NULL);
                 if(measurements&&result==2&&!strncmp(space(xml),"<query ",7)){
                     struct meter_sample next={0,0,0,0,0,0.0};
                     if(!(assign?assignment_disk(&a,0):unassigned())||load_sample(&next)||!sample_follows(&sample,&next)){
                         fprintf(stderr,"Measurement unavailable or changed identity; ending trial\n");goto done;
                     }
                     sample=next;
-                    result=respond(xml,driver,response,sizeof response,&sample);
+                    result=respond(xml,driver,response,sizeof response,&sample,NULL);
                 }
                 if(strstr(xml,PARENT)||strstr(xml,EXPORT)){
                     /* Only record bounded traffic involving the lab IDs. */
@@ -356,6 +413,11 @@ static int live(unsigned seconds,int measurements,int assign){
                                 if(control_send(fd,driver,"GetSensorConfiguration",""))goto done;
                             }
                         }
+                    }else if(result==2&&meter&&a.phase>=2){
+                        /* Coalesce requests within a receive batch and during
+                         * assignment reinitialization. Never emit before readback. */
+                        pending|=meter;
+                        printf("METER QUEUED mask=%u phase=%d\n",meter,a.phase);
                     }else if(result==2){puts("WITHHELD: measurement request");withheld++;}
                     else if(result<0)puts("REJECTED: malformed request");
                     else puts("IGNORED: unsupported message");
@@ -365,8 +427,9 @@ static int live(unsigned seconds,int measurements,int assign){
             used=0;
         }
     }
-    rc=announced&&replies>0&&(!assign||a.phase==4)?0:1;
+    rc=announced&&replies>0&&(!assign||a.phase==4)&&(!async_meter||completed>0)?0:1;
 done:
+    if(async_meter)printf("METER completed batches=%u pending=%u\n",completed,pending);
     if(assign)printf("ASSIGNMENT phase=%d (4=verified live; no automatic rollback)\n",a.phase);
     if(announced){
         (void)transmit(fd,"<discovery nts=\"ssdp:byebye\" uuid=\""ROOT"\"></discovery>");
@@ -402,7 +465,7 @@ static int selftest(void){
     for(size_t i=0;i<sizeof tests/sizeof tests[0];i++){
         const struct testcase *x=&tests[i];
         snprintf(wire,sizeof wire,fmt,x->kind,x->sender,x->dest,x->svc,x->op,x->svc,x->body,x->op,x->kind);
-        int r=respond(wire,driver,out,sizeof out,NULL);
+        int r=respond(wire,driver,out,sizeof out,NULL,NULL);
         if(r!=x->result||(r==1&&(!strstr(out,x->expect)||!strstr(out,"requestid=\"lab-1\"")||!strstr(out,"<requestId>lab-1</requestId>")))){
             fprintf(stderr,"selftest %zu failed (%d)\n",i,r);return 1;
         }
@@ -426,11 +489,13 @@ int main(int argc,char **argv){
         printf("Fresh sample: %.3f W, durable %"PRId64" Wh (no network)\n",sample.watts,sample.wh);
         return 0;
     }
-    if(argc!=4||(strcmp(argv[1],"--live-registration")&&strcmp(argv[1],"--live-measurements")&&strcmp(argv[1],"--live-solar-assignment"))||strcmp(argv[2],"--ack-persistent-device")){
-        fprintf(stderr,"Usage: %s --self-test | --check-snapshot | --live-registration/--live-measurements/--live-solar-assignment --ack-persistent-device SECONDS (10-120)\n",argv[0]);return 2;
+    if(argc!=4||(strcmp(argv[1],"--live-registration")&&strcmp(argv[1],"--live-measurements")&&strcmp(argv[1],"--live-solar-assignment")&&strcmp(argv[1],"--live-meter-get"))||strcmp(argv[2],"--ack-persistent-device")){
+        fprintf(stderr,"Usage: %s --self-test | --check-snapshot | --live-registration/--live-measurements/--live-solar-assignment/--live-meter-get --ack-persistent-device SECONDS (10-120)\n",argv[0]);return 2;
     }
     char *end;long seconds=strtol(argv[3],&end,10);
     if(!*argv[3]||*end||seconds<10||seconds>120)return 2;
     signal(SIGINT,halt);signal(SIGTERM,halt);signal(SIGPIPE,SIG_IGN);
-    return live((unsigned)seconds,strcmp(argv[1],"--live-registration")!=0,!strcmp(argv[1],"--live-solar-assignment"));
+    int async_meter=!strcmp(argv[1],"--live-meter-get");
+    return live((unsigned)seconds,strcmp(argv[1],"--live-registration")!=0,
+                async_meter||!strcmp(argv[1],"--live-solar-assignment"),async_meter);
 }
