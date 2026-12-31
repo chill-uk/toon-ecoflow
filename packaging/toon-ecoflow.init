@@ -26,8 +26,12 @@ case "${1:-}" in
     start)
         if running; then echo "EcoFlow already running (PID $pid)"; exit 0; fi
         test -x "$BIN"
-        test -s "$BASE/counter.state" || { echo "Missing energy checkpoint; refusing to reset it." >&2; exit 1; }
         test -s "$BASE/host"
+        if [ "$(cat "$BASE/host")" != UNCONFIGURED ]; then
+            test -s "$BASE/counter.state" || { echo "Missing energy checkpoint; refusing to reset it." >&2; exit 1; }
+        elif [ ! -e "$BASE/counter.state" ] && [ -e "$BASE/counter.state.daily" ]; then
+            echo "Missing energy checkpoint; refusing to reset it." >&2; exit 1
+        fi
         # No shell evaluation of configuration and no background log growth.
         rm -f "$PIDFILE" "$SNAPSHOT" /tmp/toon-ecoflow-settings.json /tmp/toon-ecoflow-host.request
         zone=$(sed -n 's/.*<timezone>\([^<]*\)<\/timezone>.*/\1/p' /qmf/config/config_hcb_rrd.xml 2>/dev/null | head -n 1)

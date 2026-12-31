@@ -18,7 +18,7 @@ function decode(text, now) {
     try { d = JSON.parse(String(text)) } catch (e) { return empty("No data") }
     if (!d || d.schemaVersion !== 1) return empty("No data")
     if (!fresh(d.sampledAt, now)) return empty("Data stale")
-    if (d.result !== "ok") return empty("Read failed")
+    if (d.result !== "ok") return empty(d.status === "unconfigured" ? "Set up in Settings" : "Read failed")
     if (!numberIn(d.onlineCount, 0, 65535) || !numberIn(d.deviceCount, 1, 65535) ||
         d.onlineCount % 1 || d.deviceCount % 1 || d.onlineCount > d.deviceCount)
         return empty("Invalid data")

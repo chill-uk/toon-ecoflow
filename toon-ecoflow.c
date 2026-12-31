@@ -330,7 +330,8 @@ static int valid_ip(const char *ip) {
     struct in_addr a;
     return inet_pton(AF_INET,ip,&a)==1;
 }
-static int read_ip(const char *path,char ip[16]) {
+/* Explicit installer-created marker, never treat a missing/corrupt host as setup. */
+static int read_address(const char *path,char ip[16],int allow_unconfigured) {
     int fd=open(path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
     if(fd<0)return -1;
     struct stat st;char buf[32];ssize_t n=-1;
@@ -340,6 +341,7 @@ static int read_ip(const char *path,char ip[16]) {
     if(buf[n-1]=='\n')n--;
     if(n<=0||n>15||memchr(buf,0,(size_t)n))return -1;
     buf[n]=0;
+    if(allow_unconfigured&&!strcmp(buf,"UNCONFIGURED")){ip[0]=0;return 1;}
     if(!valid_ip(buf))return -1;
     memcpy(ip,buf,(size_t)n+1);return 0;
 }
@@ -447,17 +449,22 @@ int main(int argc,char **argv){
         else goto bad;
     }
     char configured[16]="",candidate[16]="";
+    int setup=0;
     if(hostfile){
-        if(ip||!path||init||read_ip(hostfile,configured))goto bad;
+        if(ip||!path||init)goto bad;
+        int result=read_address(hostfile,configured,1);
+        if(result<0)goto bad;
+        setup=result==1;
+        if(setup&&(!request||!settings||pub))goto bad;
         ip=configured;
     }
-    if(!ip||!valid_ip(ip)||((init||pub||zone)&&!path)||
+    if(!ip||(!setup&&!valid_ip(ip))||((init||pub||zone)&&!path)||
        ((request||settings)&&(!hostfile||!request||!settings))||
        (request&&(!ram_path(request)||!ram_path(settings)))||
        (log&&!ram_path(log))||(snapshot&&!ram_path(snapshot)))goto bad;
     char daypath[1024]="";
-    if(zone){if(strlen(path)>890)goto bad;snprintf(daypath,sizeof daypath,"%s.daily",path);}
-    const char *files[]={hostfile,request,settings,log,snapshot,path,zone?daypath:NULL};
+    if(zone||setup){if(strlen(path)>890)goto bad;snprintf(daypath,sizeof daypath,"%s.daily",path);}
+    const char *files[]={hostfile,request,settings,log,snapshot,path,(zone||setup)?daypath:NULL};
     for(unsigned a=0;a<sizeof files/sizeof files[0];a++)
         for(unsigned b=a+1;b<sizeof files/sizeof files[0];b++)
             if(same_path(files[a],files[b]))goto bad;
@@ -467,7 +474,12 @@ int main(int argc,char **argv){
         snprintf(l,sizeof l,"%s.lock",path);lock=open(l,O_CREAT|O_RDWR,0600);
         if(lock<0||flock(lock,LOCK_EX|LOCK_NB)){fprintf(stderr,"state lock failed\n");return 2;}
         int result=load(path,&c);
-        if((result==1&&!init)||result<0||(result==0&&init)){fprintf(stderr,"state missing/corrupt or already initialized; refusing\n");return 2;}
+        /* Only an explicit unconfigured installation can establish a first
+         * baseline. Existing daily data or a dangling state link is a red flag. */
+        struct stat st;
+        int setup_missing=setup&&result==1&&lstat(path,&st)<0&&errno==ENOENT&&
+                          lstat(daypath,&st)<0&&errno==ENOENT;
+        if((result==1&&!init&&!setup_missing)||result<0||(result==0&&init)){fprintf(stderr,"state missing/corrupt or already initialized; refusing\n");return 2;}
         durable=c;checkpoint=mono();
     }
     signal(SIGINT,handle_signal);signal(SIGTERM,handle_signal);signal(SIGPIPE,SIG_IGN);
@@ -484,40 +496,55 @@ int main(int argc,char **argv){
         else day_enabled=1;
     }
     struct capacity_check capcheck={0,0};
-    settings_report(settings,ip,"","ready");
+    settings_report(settings,ip,"",setup?"unconfigured":"ready");
     for(unsigned t=0;t<delay&&!stop;t++)sleep(1);
     if(stop)return 0;
     do{
         if(log)trim_log();
         int changing=0;
         if(request&&access(request,F_OK)==0){
-            int valid=read_ip(request,candidate)==0;
+            int valid=read_address(request,candidate,0)==0;
             unlink(request);
             if(!valid)settings_report(settings,ip,"","invalid-address");
             else if(!strcmp(candidate,ip))settings_report(settings,ip,candidate,"saved");
             else {changing=1;settings_report(settings,ip,candidate,"checking");}
         }
         struct sample s={0};char json[1024];
-        int read_result=sample_read(changing?candidate:ip,port,unit,&s);
+        int read_result=(!changing&&!*ip)?-1:sample_read(changing?candidate:ip,port,unit,&s);
+        int64_t now=(int64_t)time(NULL);
         if(changing){
             const char *change_status="unreachable";
             if(!read_result){
-                if(s.group!=c.group||s.devices!=c.devices)change_status="different-group";
+                if(c.group&&(s.group!=c.group||s.devices!=c.devices))change_status="different-group";
                 else if(s.online!=s.devices)change_status="incomplete";
-                else if(save_ip(hostfile,candidate))change_status="save-failed";
+                else if(now<=0)change_status="save-failed";
                 else{
-                    memcpy(configured,candidate,strlen(candidate)+1);
-                    capcheck.pending=0;capcheck.confirmed=0;
-                    change_status="saved";
+                    /* First setup is a two-file transaction: establish a
+                     * durable group-bound baseline BEFORE saving the address.
+                     * If interrupted, the marker plus checkpoint allows only
+                     * the same group to finish setup after restart. */
+                    int ready=1;
+                    if(!c.group){
+                        struct counter initial={0};
+                        advance(&initial,&s,now);
+                        if(save(path,&initial)){
+                            ready=0;stop=1; /* disk may have committed; reload before retry */
+                        }else {c=initial;durable=initial;checkpoint=mono();}
+                    }
+                    if(!ready||save_ip(hostfile,candidate))change_status="save-failed";
+                    else{
+                        memcpy(configured,candidate,strlen(candidate)+1);
+                        capcheck.pending=0;capcheck.confirmed=0;
+                        change_status="saved";
+                    }
                 }
             }
             settings_report(settings,ip,candidate,change_status);
             fprintf(stderr,"host change %s: %s\n",candidate,change_status);
             if(strcmp(change_status,"saved"))read_result=-1;
         }
-        int64_t now=(int64_t)time(NULL);
         if(read_result||now<=0){
-            c.pending=0;capcheck.pending=0;snprintf(json,sizeof json,"{\"schemaVersion\":1,\"sampledAt\":%"PRId64",\"result\":\"error\",\"status\":\"read-failed\"}",now);rc=1;
+            c.pending=0;capcheck.pending=0;snprintf(json,sizeof json,"{\"schemaVersion\":1,\"sampledAt\":%"PRId64",\"result\":\"error\",\"status\":\"%s\"}",now,*ip?"read-failed":"unconfigured");rc=1;
         }else{
             struct counter before=c;
             const char *status=advance(&c,&s,now);

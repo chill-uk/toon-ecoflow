@@ -58,7 +58,7 @@ let report = {host: "192.168.1.128", requestedHost: "", status: "ready"};
 let request = "", writes = 0, timer = false;
 const settingsContext = {
     Telemetry: context, entry: "", currentHost: "", pending: "",
-    editing: false, message: "", messageKind: "neutral",
+    editing: false, serviceReady: false, message: "", messageKind: "neutral",
     settings: {read: () => JSON.stringify(report)},
     request: {write: s => {request = s; writes++;}, read: () => request},
     deadline: {restart: () => {timer = true;}, stop: () => {timer = false;}}
@@ -97,4 +97,28 @@ report = {host:"192.168.1.130", requestedHost:"192.168.1.130", status:"saved"};
 u.refresh(); assert.equal(u.entry, "192.168.1.130");
 assert.equal(u.messageKind, "success"); assert.equal(u.canSave, false);
 assert.equal(u.editing, false);
-console.log("Settings edit, validation and confirmation tests passed");
+// First setup is distinct from an unavailable service.
+report = {host:"", requestedHost:"", status:"unconfigured"};
+u.prepare();
+assert.equal(u.serviceReady,true);
+assert.equal(u.entry,"");
+u.edit("192.168.1.128");
+assert.equal(u.canSave,true);
+u.submit();
+report = {host:"", requestedHost:"192.168.1.128", status:"incomplete"};
+u.refresh();
+assert.equal(u.currentHost,"");
+assert.equal(u.pending,"");
+assert.equal(u.canSave,true);
+u.submit();
+report = {host:"192.168.1.128", requestedHost:"192.168.1.128", status:"saved"};
+u.refresh();
+assert.equal(u.currentHost,"192.168.1.128");
+assert.equal(u.messageKind,"success");
+report = {};
+u.refresh();
+u.edit("192.168.1.129");
+assert.equal(u.serviceReady,false);
+assert.equal(u.canSave,false);
+assert.equal(decode({...d,result:"error",status:"unconfigured"}).status,"Set up in Settings");
+console.log("Settings edit, first setup, validation and confirmation tests passed");

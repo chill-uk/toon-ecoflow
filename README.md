@@ -13,19 +13,24 @@ manual driver first with Ctrl+C, then run:
 cd /tmp
 tar -xzf toon-ecoflow-toon1.tar.gz
 cd toon-ecoflow-toon1
-sh install.sh --host MASTER_IPV4
+sh install.sh
 ```
 
 For the existing development installation, preserve its native checkpoint by
 adding `--state-from /tmp/ecoflow-native-test.state` **on first install only**.
 Use the latest valid, stopped driver's checkpoint, not the older backup or the
-Solar Panel JSON counter. A fresh install without this option starts at zero
-and requires a successful complete Modbus sample. Reinstalls preserve the
-installed checkpoint and require the same master IP address.
+Solar Panel JSON counter. On fresh installation, the host is optional:
+reboot to register the app, then open Settings → EcoFlow and enter the master IPv4
+address. The service runs without polling while unconfigured. An initial
+complete Modbus sample establishes the zero baseline before the address is
+committed; if a checkpoint was imported, the selected group must match it.
+For scripted installations, `sh install.sh --host MASTER_IPV4` remains supported.
+Reinstalls and upgrades keep the saved master IP and energy checkpoint.
+Use the UI (not the installer) for verified address changes.
 
 The installer verifies checksums, refuses a running development driver or
 conflicting app, adopts an identical existing QML installation, installs the
-native binary and checkpoint in `/mnt/data/tsc/toon-ecoflow/`, and registers
+native binary and configuration in `/mnt/data/tsc/toon-ecoflow/`, and registers
 `/etc/init.d/toon-ecoflow` for SysV runlevel 5 (S95). It starts the driver
 with a 30-second startup delay before polling. A first-time QML installation or UI upgrade needs a normal reboot to load the QML; an existing matching app does not. No stock firmware apps, P1 counters,
 RRD configurations or Solar Panel files are modified.
@@ -58,11 +63,11 @@ may coexist, but avoid running duplicate native snapshot publishers.
 ### Upgrade from 0.1.0, 0.2.0, 0.2.1, 0.2.2 or 0.2.3 to 0.2.4
 
 Stop the installed service, copy and extract the rebuilt package, and run
-the installer with the currently configured host and the explicit upgrade flag:
+the installer with the explicit upgrade flag (the saved host is reused):
 
 ```sh
 /etc/init.d/toon-ecoflow stop
-sh install.sh --host MASTER_IPV4 --upgrade
+sh install.sh --upgrade
 ```
 
 Do not pass --state-from on upgrades. The old QML directory remains installed
@@ -77,7 +82,13 @@ registration follows [TSC Settings](https://github.com/ToonSoftwareCollective/ts
 and requires the rooted firmware’s support for third-party settings categories.
 The overview and four home tiles remain available independently. The UI writes a request in RAM. The driver validates FC03
 responses, master flag, group ID, member count, and all members online
-before atomically saving the new address. A failed or different-group
+before atomically saving the new address. When first configuring the
+app, an explicit `UNCONFIGURED` marker distinguishes setup from a damaged
+installation. If no lifetime checkpoint exists, the driver durably creates it
+before saving the address; interruption between these two operations preserves
+the group binding for the next attempt. An established host with a missing
+checkpoint still fails closed, and no unknown host is polled.
+A failed or different-group
 request retains the old address and resumes old-host polling next cycle.
 No Modbus writes or shell execution from the UI; the existing counter remains
 bound to the original group. Changing to a different group requires manual
@@ -172,7 +183,7 @@ Before copying the app into the active QML directory, verify the Toon firmware's
 ./toon-ecoflow --host MASTER_IPV4 --state /tmp/toon-ecoflow-demo.state
 ```
 
-Use a dedicated state path; never use the Solar Panel plugin's existing files. Missing/corrupt state fails closed unless explicitly initialized. Checkpoint at baseline, confirmed reset, then at most once per five minutes of changed generation. Stable counter changes can be recovered from the raw EcoFlow counter across restarts. A reset during downtime or a crash before confirming a reset can require manual reconciliation and can lose unobserved energy; nothing silently guesses the missing generation. A low counter must be observed repeatedly with positive generation before confirmation; ambiguous drops are held. Pending reset evidence is RAM-only. A checkpoint uses atomic rename plus file and directory fsync; no writes to RRD files.
+Use a dedicated state path; never use the Solar Panel plugin's existing files. Missing/corrupt state fails closed unless explicitly initialized or in the installer-created first-setup state. Checkpoint at baseline, confirmed reset, then at most once per five minutes of changed generation. Stable counter changes can be recovered from the raw EcoFlow counter across restarts. A reset during downtime or a crash before confirming a reset can require manual reconciliation and can lose unobserved energy; nothing silently guesses the missing generation. A low counter must be observed repeatedly with positive generation before confirmation; ambiguous drops are held. Pending reset evidence is RAM-only. A checkpoint uses atomic rename plus file and directory fsync; no writes to RRD files.
 
 The **developer-only** `--publish-test` flag requires a state file and publishes the durable cumulative counter to the previously tested dedicated virtual device UUID ending e2, plus instantaneous solar power to a separate experimental device UUID ending e4. This is intentionally restricted to the scratch logger created manually during development. Do not use concurrently with another test publisher. The test archive already contains synthetic measurements; never use it for production statistics. It may show discontinuities when switching experiments. No existing P1 or solar logger binding is modified. Publication reports transport submission, not RRD acceptance. The five-minute durable checkpoint cadence intentionally delays experimental publication of advancing energy, to avoid a rollback after process restart. Live PV power is also printed to stdout and sent as rounded watts on each accepted sample, without waiting for a changed energy checkpoint. Both publications are held if the group is incomplete or counter validation fails. A successful send does not prove that the hub or RRD accepted the notification.
 

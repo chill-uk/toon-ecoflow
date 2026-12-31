@@ -214,6 +214,69 @@ class Test(unittest.TestCase):
                 else:
                     self.assertEqual(d["result"],"error")
 
+    def test_first_setup_and_restart(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            root=Path(tmp); host=root/"host"; state=root/"state"; request=root/"request"; settings=root/"settings"
+            args=["./toon-ecoflow","--host-file",str(host),"--state",str(state),
+                  "--host-request",str(request),"--settings",str(settings),
+                  "--port",str(self.server.server_address[1]),"--once","--request-gap-ms","0"]
+            def run():
+                p=subprocess.run(args,capture_output=True,text=True,timeout=20)
+                return p, json.loads(p.stdout) if p.stdout else {}
+            host.write_text("UNCONFIGURED\n")
+            p,d=run()
+            self.assertEqual(d["status"],"unconfigured")
+            self.assertEqual(json.loads(settings.read_text())["status"],"unconfigured")
+            self.assertFalse(state.exists());self.assertEqual(self.server.requests,[])
+            self.server.exception=True
+            request.write_text("127.0.0.1\n")
+            p,d=run()
+            self.assertEqual(json.loads(settings.read_text())["status"],"unreachable")
+            self.assertEqual(host.read_text(),"UNCONFIGURED\n");self.assertFalse(state.exists())
+            self.server.exception=False
+            self.server.online=4
+            request.write_text("127.0.0.1\n")
+            p,d=run()
+            self.assertEqual(json.loads(settings.read_text())["status"],"incomplete")
+            self.assertEqual(host.read_text(),"UNCONFIGURED\n");self.assertFalse(state.exists())
+            self.server.online=5
+            request.write_text("127.0.0.1\n")
+            p,d=run()
+            self.assertEqual(p.returncode,0,p.stderr)
+            self.assertEqual(host.read_text(),"127.0.0.1\n")
+            self.assertEqual(json.loads(settings.read_text())["status"],"saved")
+            self.assertEqual(d["adjustedSolarWh"],0)
+            self.assertTrue(state.read_text().startswith("STREAM1 1439240194 5 3781 0 "))
+            self.server.kwh=3.801
+            p,d=run();self.assertEqual(d["adjustedSolarWh"],20)
+            # Missing state with established host must fail closed.
+            state.unlink()
+            p,d=run();self.assertEqual(p.returncode,2)
+            # Missing state with existing daily data must also fail closed.
+            host.write_text("UNCONFIGURED\n")
+            Path(str(state)+".daily").write_text("existing")
+            p,d=run();self.assertEqual(p.returncode,2)
+
+    def test_setup_with_imported_checkpoint(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            root=Path(tmp); host=root/"host"; state=root/"state"; request=root/"request"; settings=root/"settings"
+            host.write_text("UNCONFIGURED\n")
+            args=["./toon-ecoflow","--host-file",str(host),"--state",str(state),
+                  "--host-request",str(request),"--settings",str(settings),
+                  "--port",str(self.server.server_address[1]),"--once","--request-gap-ms","0"]
+            for group,status in [(123,"different-group"),(1439240194,"saved")]:
+                original=f"STREAM1 {group} 5 3781 91 {int(time.time())-30} 0\n"
+                state.write_text(original)
+                request.write_text("127.0.0.1\n")
+                p=subprocess.run(args,capture_output=True,text=True,timeout=20)
+                self.assertEqual(json.loads(settings.read_text())["status"],status)
+                self.assertEqual(state.read_text(),original)
+                if status=="saved":
+                    self.assertEqual(p.returncode,0,p.stderr)
+                    self.assertEqual(json.loads(p.stdout)["adjustedSolarWh"],91)
+                else:
+                    self.assertEqual(host.read_text(),"UNCONFIGURED\n")
+
     def test_snapshot_rejects_non_tmp_path(self):
         p,d=self.run_driver("--snapshot","/etc/toon-ecoflow-live.json")
         self.assertEqual(p.returncode,2)
