@@ -37,6 +37,18 @@ assert.equal(m.batteryOk,true);assert.equal(m.energyOk,false);assert.equal(m.soc
 assert.equal(m.stored,"--");
 assert.equal(context.validIPv4("192.168.1.128"),true);
 for(const ip of ["192.168.1.256","192.168.01.128","1.2.3","1.2.3.4;echo","1.2.3.4\n",""])assert.equal(context.validIPv4(ip),false);
+// Signed measurements remain neutral: no unverified direction semantics.
+assert.equal(decode({...d,battery:{...d.battery,powerW:0.1}}).batteryPower,"0");
+assert.equal(decode({...d,battery:{...d.battery,powerW:-0.1}}).batteryPower,"0");
+const today = {...d,adjustedSolarWh:1234,daily:{start:now-3600,end:now+82800,wh:234,partial:true}};
+m=decode(today);
+assert.equal(m.todayOk,true);assert.equal(m.today,"0.23");assert.equal(m.partial,true);
+assert.equal(context.addPoint([],m)[0],234);
+assert.equal(decode(d).todayOk,false);
+assert.equal(decode({...today,status:"reset-pending"}).todayOk,false);
+assert.equal(decode({...today,daily:{...today.daily,wh:1235}}).todayOk,false);
+assert.equal(decode({...today,daily:{...today.daily,end:now-1}}).todayOk,false);
+assert.equal(decode({...today,onlineCount:4}).todayOk,false);
 console.log("UI telemetry model tests passed");
 
 // Exercise the settings screen's actual JavaScript functions with mocked
@@ -46,7 +58,7 @@ let report = {host: "192.168.1.128", requestedHost: "", status: "ready"};
 let request = "", writes = 0, timer = false;
 const settingsContext = {
     Telemetry: context, entry: "", currentHost: "", pending: "",
-    editing: false, message: "", messageKind: "neutral",
+    editing: false, serviceReady: false, message: "", messageKind: "neutral",
     settings: {read: () => JSON.stringify(report)},
     request: {write: s => {request = s; writes++;}, read: () => request},
     deadline: {restart: () => {timer = true;}, stop: () => {timer = false;}}
@@ -85,4 +97,28 @@ report = {host:"192.168.1.130", requestedHost:"192.168.1.130", status:"saved"};
 u.refresh(); assert.equal(u.entry, "192.168.1.130");
 assert.equal(u.messageKind, "success"); assert.equal(u.canSave, false);
 assert.equal(u.editing, false);
-console.log("Settings edit, validation and confirmation tests passed");
+// First setup is distinct from an unavailable service.
+report = {host:"", requestedHost:"", status:"unconfigured"};
+u.prepare();
+assert.equal(u.serviceReady,true);
+assert.equal(u.entry,"");
+u.edit("192.168.1.128");
+assert.equal(u.canSave,true);
+u.submit();
+report = {host:"", requestedHost:"192.168.1.128", status:"incomplete"};
+u.refresh();
+assert.equal(u.currentHost,"");
+assert.equal(u.pending,"");
+assert.equal(u.canSave,true);
+u.submit();
+report = {host:"192.168.1.128", requestedHost:"192.168.1.128", status:"saved"};
+u.refresh();
+assert.equal(u.currentHost,"192.168.1.128");
+assert.equal(u.messageKind,"success");
+report = {};
+u.refresh();
+u.edit("192.168.1.129");
+assert.equal(u.serviceReady,false);
+assert.equal(u.canSave,false);
+assert.equal(decode({...d,result:"error",status:"unconfigured"}).status,"Set up in Settings");
+console.log("Settings edit, first setup, validation and confirmation tests passed");

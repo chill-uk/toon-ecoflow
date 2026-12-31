@@ -29,6 +29,34 @@ int main(void){
     char path[]="/tmp/toon-ecoflow-counter.XXXXXX";int fd=mkstemp(path);assert(fd>=0);close(fd);
     assert(save(path,&c)==0);struct counter restored={0};assert(load(path,&restored)==0);
     assert(restored.raw==20&&restored.total==46&&restored.resets==1);unlink(path);
+    /* Local midnight on a GMT shell, including 23/25-hour DST days. */
+    assert(daily_timezone("Europe/Amsterdam")==0);
+    int64_t start=0,end=0;
+    assert(day_bounds(1798701624,&start,&end)==0);
+    assert(end-start==86400&&start%86400==82800);
+    assert(day_bounds(1774785600,&start,&end)==0&&end-start==82800);
+    assert(day_bounds(1792929600,&start,&end)==0&&end-start==90000);
+    assert(daily_timezone("../bad")<0);
+    assert(daily_timezone("UTC")==0);
+    assert(day_bounds(1798701624,&start,&end)==0&&start%86400==0);
+    struct daily day={0};
+    struct counter previous=c;
+    c.updated=start+3600;
+    assert(daily_next(&day,&previous,&c,start,c.updated)==1&&day.partial&&day.base==46);
+    c.total+=12;
+    assert(daily_next(&day,&previous,&c,start,c.updated)==0&&c.total-day.base==12);
+    char dp[]="/tmp/toon-ecoflow-day.XXXXXX";fd=mkstemp(dp);assert(fd>=0);close(fd);
+    assert(daily_save(dp,&day)==0);
+    struct daily day2={0};assert(daily_load(dp,&day2)==0);
+    assert(day2.base==46&&day2.partial&&day2.start==start);
+    assert(daily_next(&day2,&previous,&c,start-86400,c.updated)==-1);
+    previous=c;previous.updated=end-60;c.updated=end+60;
+    assert(daily_next(&day2,&previous,&c,end,c.updated)==1&&!day2.partial&&day2.base==58);
+    previous=c;previous.updated=end+86400-60;c.updated=end+86400+60;c.total+=20;
+    assert(daily_next(&day2,&previous,&c,end+86400,c.updated)==1&&day2.partial);
+    c.resets++;assert(daily_next(&day2,&previous,&c,end+86400,c.updated)==0&&day2.resets!=c.resets);
+    c.group++;assert(daily_next(&day2,&previous,&c,end+86400,c.updated)==-1);
+    unlink(dp);
     /* Verify both isolated device descriptions and NUL-framed notifications.
      * Socketpair avoids ever connecting to a real Toon hub. */
     int peer[2];assert(socketpair(AF_UNIX,SOCK_STREAM,0,peer)==0);

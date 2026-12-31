@@ -40,7 +40,7 @@ Screen {
         rows: 2
         spacing: 9
         Repeater {
-            model: ["soc", "energy", "power", "solar"]
+            model: ["soc", "power", "solar", "today"]
             EcoFlowMetricCard {
                 width: (cards.width - cards.spacing) / 2
                 height: (cards.height - cards.spacing) / 2

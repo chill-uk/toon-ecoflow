@@ -10,8 +10,9 @@ Item {
     property string pending: ""
     property string message: ""
     property bool editing: false
+    property bool serviceReady: false
     property string messageKind: "neutral"
-    property bool canSave: pending === "" && currentHost !== "" &&
+    property bool canSave: pending === "" && serviceReady &&
                            entry !== currentHost && Telemetry.validIPv4(entry)
     property string ink: dim ? "#edf5f1" : "#193c32"
     property string muted: dim ? "#a5bdb3" : "#536c62"
@@ -27,7 +28,8 @@ Item {
     function refresh() {
         try {
             var d = JSON.parse(String(settings.read()))
-            if (!Telemetry.validIPv4(d.host)) throw "invalid settings"
+            if (!d || (d.host !== "" && !Telemetry.validIPv4(d.host)) || typeof d.status !== "string") throw "invalid settings"
+            serviceReady = true
             currentHost = d.host
             if (!editing && pending === "") entry = currentHost
             if (pending !== "" && d.requestedHost === pending && d.status !== "checking") {
@@ -40,12 +42,12 @@ Item {
                     messageKind = "warning"
                     if (d.status === "different-group") message = "Different battery group. Address unchanged."
                     else if (d.status === "incomplete") message = "Not all batteries are online. Try again."
-                    else message = "Could not verify address. Previous address retained."
+                    else message = currentHost ? "Could not verify address. Previous address retained." : "Could not verify address. Try again."
                 }
                 pending = ""
                 deadline.stop()
             }
-        } catch(e) { currentHost = "" }
+        } catch(e) { serviceReady = false; currentHost = "" }
     }
     function prepare() {
         refresh()
@@ -115,7 +117,7 @@ Item {
             }
             Text {
                 color: root.muted
-                text: root.currentHost !== "" ? "Configured" : "Unavailable"
+                text: root.currentHost !== "" ? "Configured" : root.serviceReady ? "Not configured" : "Unavailable"
                 font.pixelSize: 13
             }
         }
@@ -163,7 +165,7 @@ Item {
                     anchors.top: currentLabel.bottom
                     anchors.topMargin: 3
                     width: parent.width
-                    text: root.currentHost || "Service unavailable"
+                    text: root.currentHost || (root.serviceReady ? "Not configured" : "Service unavailable")
                     color: root.ink
                     font.pixelSize: 19
                     font.bold: true
@@ -227,9 +229,9 @@ Item {
                     anchors.bottomMargin: 8
                     width: parent.width
                     verticalAlignment: Text.AlignVCenter
-                    text: root.message || (root.currentHost === "" ? "Waiting for service settings." :
+                    text: root.message || (!root.serviceReady ? "Waiting for service settings." :
                           root.editing && root.entry !== "" && !Telemetry.validIPv4(root.entry) ? "Enter a valid IPv4 address." :
-                          "Changes are verified against your existing battery group.")
+                          (root.currentHost === "" ? "Enter the STREAM master IP address to connect." : "Changes are verified against your existing battery group."))
                     color: root.messageKind === "warning" ? root.warningColor :
                            root.messageKind === "success" ? (root.dim ? "#a6e2c4" : root.accent) : root.muted
                     font.pixelSize: root.height < 330 ? 12 : 14

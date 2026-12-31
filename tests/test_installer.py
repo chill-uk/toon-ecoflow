@@ -54,7 +54,8 @@ with tempfile.TemporaryDirectory() as tmp:
     def run(*args, expected=0):
         p = subprocess.run(args, env=env, text=True, capture_output=True, timeout=30)
         assert p.returncode == expected, (args, p.returncode, p.stdout, p.stderr)
-    args = ("sh", str(pkg / "install.sh"), "--host", "192.168.1.128")
+    nohost = ("sh", str(pkg / "install.sh"))
+    args = (*nohost, "--host", "192.168.1.128")
     # Test checksum failure before any persistent install files.
     original = (pkg / "LICENSE").read_bytes()
     (pkg / "LICENSE").write_text("bad")
@@ -62,7 +63,24 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not base.exists()
     (pkg / "LICENSE").write_bytes(original)
     try:
-        run(*args, "--state-from", str(state))
+        # First installation without an IP or network access.
+        run(*nohost)
+        assert (base / "host").read_text() == "UNCONFIGURED\n"
+        assert not (base / "counter.state").exists()
+        run(str(init), "status")
+        run(str(init), "stop")
+        run(*nohost)  # reinstall while still unconfigured
+        assert not (base / "counter.state").exists()
+        run(str(init), "stop")
+        # Reset only the isolated test tree to exercise import on fresh setup.
+        (base / "host").unlink()
+        run(*nohost, "--state-from", str(state))
+        assert (base / "host").read_text() == "UNCONFIGURED\n"
+        assert (base / "counter.state").read_text() == checkpoint
+        run(str(init), "stop")
+        # Simulate the verified address saved by the native driver.
+        (base / "host").write_text("192.168.1.128\n")
+        run(*nohost)
         assert (base / "counter.state").read_text() == checkpoint
         assert rc.is_symlink()
         run(str(init), "status")
@@ -71,27 +89,39 @@ with tempfile.TemporaryDirectory() as tmp:
         run(str(init), "stop")
         run(str(init), "status", expected=3)
         run(*args, "--state-from", str(state), expected=1)  # no overwrite
-        run(*args)  # reinstall preserves state
+        run(*nohost)  # reinstall preserves state and host
         assert (base / "counter.state").read_text() == checkpoint
         run(str(init), "stop")
+        # Exercise the shipped 0.2.3 init-script hash migration path.
+        old = init.read_bytes() + b"\n# simulated prior shipped version\n"
+        import hashlib
+        prior_hash = hashlib.sha256(old).hexdigest()
+        installer = pkg / "install.sh"
+        installer.write_text(installer.read_text().replace(
+            "98ff6c908c20f2b51ec52791ddcf4dadc15423e13e993a9a3895775617b8cc20", prior_hash))
+        with (pkg / "SHA256SUMS").open("w") as f:
+            subprocess.run(["sha256sum", *files], cwd=pkg, stdout=f, check=True)
         # All previous versions can upgrade directly, with state preserved.
-        for version in ("0.1.0", "0.2.0", "0.2.1", "0.2.2"):
+        for version in ("0.1.0", "0.2.0", "0.2.1", "0.2.2", "0.2.3"):
             previous = apps / ("ecoFlow-" + version)
             shutil.copytree(target, previous)
             (previous / "version.txt").write_text(version + "\n")
             (apps / "ecoFlow").unlink()
             (apps / "ecoFlow").symlink_to(previous)
             run(*args, expected=1)
-            run(*args, "--upgrade")
+            if version == "0.2.3": init.write_bytes(old)
+            run(*nohost, "--upgrade")
+            assert (base / "host").read_text() == "192.168.1.128\n"
             assert (apps / "ecoFlow").resolve() == target
             assert previous.is_dir()
             assert (base / ("backup-" + version) / "counter.state").read_text() == checkpoint
             assert (base / ("backup-" + version) / "toon-ecoflow.init").exists()
             assert (base / "counter.state").read_text() == checkpoint
             run(str(init), "stop")
+        run(*nohost, "--host", "192.168.1.129", expected=1)
         (base / "counter.state").unlink()
         run(str(init), "start", expected=1)  # no silent reset
-        run(*args, expected=1)
+        run(*nohost, expected=1)
     finally:
         if init.exists():
             subprocess.run([str(init), "stop"], env=env, timeout=30, check=False)
