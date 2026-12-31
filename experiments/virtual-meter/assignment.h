@@ -96,12 +96,12 @@ static int config_matches(const char *body,const struct assignment *a,int after)
     const char *orders[]={"<sensor>p1Elec</sensor><sensor>p1Gas</sensor>",
                           "<sensor>p1Gas</sensor><sensor>p1Elec</sensor>"};
     char p1[256],lab[256],expected[1024];
-    if(!sensor_block(lab,sizeof lab,PARENT,"<sensor>analogSolar</sensor>"))return 0;
+    if(!sensor_block(lab,sizeof lab,PARENT,after?"<sensor>analogSolar</sensor>":""))return 0;
     for(unsigned i=0;i<2;i++){
         if(!sensor_block(p1,sizeof p1,a->physical,orders[i]))return 0;
-        snprintf(expected,sizeof expected,"%s%s%s%s",prefix,p1,after?lab:"",suffix);
+        snprintf(expected,sizeof expected,"%s%s%s%s",prefix,p1,lab,suffix);
         if(!strcmp(body,expected))return 1;
-        if(after){
+        {
             snprintf(expected,sizeof expected,"%s%s%s%s",prefix,lab,p1,suffix);
             if(!strcmp(body,expected))return 1;
         }
