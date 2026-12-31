@@ -148,7 +148,7 @@ class ProbeTest(unittest.TestCase):
 
     def assignment_dialogue(self, fail=False, bad_disk=False, unexpected=False, assigned=False,
                             async_meter=False, invalid_sample=False, changed_after=False,
-                            synthetic=False, production_resumes=False):
+                            synthetic=False, production_resumes=False, lifecycle_lost=False):
         sample = self.fixture()
         if synthetic:
             sample["pvPowerW"] = 0
@@ -224,6 +224,8 @@ class ProbeTest(unittest.TestCase):
                 if production_resumes:
                     sample["pvPowerW"] = 6
                     self.snapshot.write_text(json.dumps(sample, separators=(",", ":")))
+                    self.assertEqual(self.read_frame(stream)[0].tag, "{"+NS+"default:1}GetSensorConfiguration")
+                    reply("GetSensorConfiguration", physical+block(PARENT, ["analogSolar"]))
                     self.assertEqual(self.read_frame(stream).get("nts"), "ssdp:byebye")
                     stdout, stderr = p.communicate(timeout=6)
                     self.assertNotEqual(p.returncode, 0)
@@ -233,6 +235,20 @@ class ProbeTest(unittest.TestCase):
                     return
                 # One timed step after a genuine MeterGet baseline, even if
                 # the driver's next quantity request is many minutes away.
+                self.assertEqual(self.read_frame(stream)[0].tag, "{"+NS+"default:1}GetSensorConfiguration")
+                if lifecycle_lost:
+                    # Driver discarded the lab device after acknowledging it.
+                    # Keep persisted config unchanged to exercise live check.
+                    client.sendall(meter(EXPORT, 0))
+                    reply("GetSensorConfiguration", physical)
+                    self.assertEqual(self.read_frame(stream).get("nts"), "ssdp:byebye")
+                    stdout, stderr = p.communicate(timeout=6)
+                    self.assertNotEqual(p.returncode, 0)
+                    self.assertNotIn(b"DIAGNOSTIC STEP sent", stdout)
+                    self.assertIn(b"virtual solar assignment lost", stderr)
+                    self.assertEqual(self.state.read_bytes(), original_state)
+                    return
+                reply("GetSensorConfiguration", physical+block(PARENT, ["analogSolar"]))
                 notification(EXPORT, "Quantity", "1675")
                 for _ in range(2):
                     client.sendall(meter(EXPORT, 0))
@@ -270,6 +286,16 @@ class ProbeTest(unittest.TestCase):
                     self.assertEqual(self.read_frame(stream).get("nts"), "ssdp:byebye")
                     stdout, stderr = p.communicate(timeout=6)
                     self.assertNotEqual(p.returncode, 0)
+                    self.assertEqual(stdout.count(b"METER TX "), 5)
+                    return
+                if lifecycle_lost:
+                    self.assertEqual(self.read_frame(stream)[0].tag, "{"+NS+"default:1}GetSensorConfiguration")
+                    client.sendall(meter(EXPORT, 2))
+                    reply("GetSensorConfiguration", physical)
+                    self.assertEqual(self.read_frame(stream).get("nts"), "ssdp:byebye")
+                    stdout, stderr = p.communicate(timeout=6)
+                    self.assertNotEqual(p.returncode, 0)
+                    self.assertIn(b"virtual solar assignment lost", stderr)
                     self.assertEqual(stdout.count(b"METER TX "), 5)
                     return
             else:
@@ -329,6 +355,9 @@ class ProbeTest(unittest.TestCase):
     def test_synthetic_meter_single_step(self):
         self.assignment_dialogue(async_meter=True, synthetic=True)
 
+    def test_synthetic_meter_refuses_lost_live_assignment(self):
+        self.assignment_dialogue(async_meter=True, synthetic=True, lifecycle_lost=True)
+
     def test_synthetic_meter_refuses_resumed_solar(self):
         self.assignment_dialogue(async_meter=True, synthetic=True, production_resumes=True)
 
@@ -347,6 +376,9 @@ class ProbeTest(unittest.TestCase):
 
     def test_async_meter_get(self):
         self.assignment_dialogue(async_meter=True)
+
+    def test_async_meter_get_refuses_lost_live_assignment(self):
+        self.assignment_dialogue(async_meter=True, lifecycle_lost=True)
 
     def test_async_meter_get_refuses_invalid_snapshot(self):
         self.assignment_dialogue(async_meter=True, invalid_sample=True)
