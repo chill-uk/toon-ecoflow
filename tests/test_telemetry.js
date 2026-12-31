@@ -37,6 +37,18 @@ assert.equal(m.batteryOk,true);assert.equal(m.energyOk,false);assert.equal(m.soc
 assert.equal(m.stored,"--");
 assert.equal(context.validIPv4("192.168.1.128"),true);
 for(const ip of ["192.168.1.256","192.168.01.128","1.2.3","1.2.3.4;echo","1.2.3.4\n",""])assert.equal(context.validIPv4(ip),false);
+// Signed measurements remain neutral: no unverified direction semantics.
+assert.equal(decode({...d,battery:{...d.battery,powerW:0.1}}).batteryPower,"0");
+assert.equal(decode({...d,battery:{...d.battery,powerW:-0.1}}).batteryPower,"0");
+const today = {...d,adjustedSolarWh:1234,daily:{start:now-3600,end:now+82800,wh:234,partial:true}};
+m=decode(today);
+assert.equal(m.todayOk,true);assert.equal(m.today,"0.23");assert.equal(m.partial,true);
+assert.equal(context.addPoint([],m)[0],234);
+assert.equal(decode(d).todayOk,false);
+assert.equal(decode({...today,status:"reset-pending"}).todayOk,false);
+assert.equal(decode({...today,daily:{...today.daily,wh:1235}}).todayOk,false);
+assert.equal(decode({...today,daily:{...today.daily,end:now-1}}).todayOk,false);
+assert.equal(decode({...today,onlineCount:4}).todayOk,false);
 console.log("UI telemetry model tests passed");
 
 // Exercise the settings screen's actual JavaScript functions with mocked

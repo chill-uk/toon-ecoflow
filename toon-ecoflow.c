@@ -228,7 +228,7 @@ static int load(const char *path,struct counter *c) {
 }
 static int save(const char *path,const struct counter *c) {
     char tmp[1024],dir[1024];if(strlen(path)>900)return -1;
-    snprintf(tmp,sizeof tmp,"%s.tmp.XXXXXX",path);
+    snprintf(tmp,sizeof tmp,"%.900s.tmp.XXXXXX",path);
     int fd=mkstemp(tmp);if(fd<0)return -1;
     FILE *f=fdopen(fd,"w");if(!f){close(fd);unlink(tmp);return -1;}
     int ok=fprintf(f,"STREAM1 %"PRIu32" %u %"PRId64" %"PRId64" %"PRId64" %u\n",
@@ -241,12 +241,79 @@ static int save(const char *path,const struct counter *c) {
     fd=open(dir,O_RDONLY);if(fd<0)return -1;
     int result=fsync(fd);close(fd);return result;
 }
+/* Daily baseline is separate from STREAM1; never infer production before the
+ * first accepted sample. A rollover is complete only across a short, flat
+ * midnight interval. A confirmed raw reset makes the day's total a lower bound. */
+struct daily {int64_t start,base;uint32_t group;unsigned devices,resets,partial;};
+static int day_bounds(int64_t now,int64_t *start,int64_t *end){
+    time_t t=(time_t)now;struct tm tm;
+    if(now<1577836800||!localtime_r(&t,&tm))return -1;
+    tm.tm_hour=tm.tm_min=tm.tm_sec=0;tm.tm_isdst=-1;
+    *start=(int64_t)mktime(&tm);
+    tm.tm_mday++;tm.tm_isdst=-1;*end=(int64_t)mktime(&tm);
+    return *start<=now&&now<*end&&*end-*start>=82800&&*end-*start<=90000?0:-1;
+}
+static int daily_load(const char *path,struct daily *d){
+    FILE *f=fopen(path,"r");if(!f)return errno==ENOENT?1:-1;
+    char extra;int n=fscanf(f,"DAY1 %"SCNd64" %"SCNd64" %"SCNu32" %u %u %u %c",
+        &d->start,&d->base,&d->group,&d->devices,&d->resets,&d->partial,&extra);
+    int err=ferror(f);fclose(f);
+    return n==6&&!err&&d->start>=1577836800&&d->base>=0&&d->base<=MAX_WH&&
+        d->group&&d->devices&&d->devices<=65535&&d->partial<=1?0:-1;
+}
+static int daily_save(const char *path,const struct daily *d){
+    char tmp[1024],dir[1024];if(strlen(path)>900)return -1;
+    snprintf(tmp,sizeof tmp,"%.900s.tmp.XXXXXX",path);
+    int fd=mkstemp(tmp);if(fd<0)return -1;
+    FILE *f=fdopen(fd,"w");if(!f){close(fd);unlink(tmp);return -1;}
+    int ok=fprintf(f,"DAY1 %"PRId64" %"PRId64" %"PRIu32" %u %u %u\n",
+        d->start,d->base,d->group,d->devices,d->resets,d->partial)>0;
+    if(fflush(f)||fsync(fd))ok=0;
+    if(fclose(f))ok=0;
+    if(!ok||rename(tmp,path)){unlink(tmp);return -1;}
+    strcpy(dir,path);char *slash=strrchr(dir,'/');
+    if(slash){if(slash==dir)slash[1]=0;else *slash=0;}else strcpy(dir,".");
+    fd=open(dir,O_RDONLY);if(fd<0)return -1;
+    int result=fsync(fd);close(fd);return result;
+}
+static int daily_next(struct daily *d,const struct counter *before,const struct counter *c,
+                       int64_t start,int64_t now){
+    if(d->start&&(d->start>start||d->group!=c->group||d->devices!=c->devices||
+       d->base>c->total||d->resets>c->resets))return -1;
+    if(d->start==start)return 0;
+    /* A flat nearby sample on each side proves no accepted energy increment
+     * crosses midnight. Otherwise report only the observed portion. */
+    unsigned partial=!(before->group==c->group&&before->devices==c->devices&&
+        before->updated>=start-180&&before->updated<start&&now-start<=180&&
+        before->total==c->total&&before->resets==c->resets);
+    d->start=start;d->base=c->total;d->group=c->group;d->devices=c->devices;
+    d->resets=c->resets;d->partial=partial;
+    return 1;
+}
+/* Use an actual tzdata file, or the explicit modern Netherlands DST rule
+ * on minimal Toon images with no tzdata. Unrecognized zones disable daily
+ * reporting rather than silently treating UTC as local midnight. */
+static int daily_timezone(const char *zone){
+    char file[256];
+    if(!*zone||strlen(zone)>200||zone[0]=='/'||strstr(zone,"..")||
+       strspn(zone,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_+-/")!=strlen(zone))return -1;
+    snprintf(file,sizeof file,"/usr/share/zoneinfo/%s",zone);
+    if(access(file,R_OK)==0){
+        char tz[258];snprintf(tz,sizeof tz,":%s",file);
+        if(setenv("TZ",tz,1))return -1;
+    }else if(!strcmp(zone,"Europe/Amsterdam")){
+        if(setenv("TZ","CET-1CEST,M3.5.0,M10.5.0/3",1))return -1;
+    }else if(!strcmp(zone,"UTC")||!strcmp(zone,"Etc/UTC")){
+        if(setenv("TZ","UTC0",1))return -1;
+    }else return -1;
+    tzset();return 0;
+}
 /* Atomically replace the small UI snapshot. No fsync: this file is transient
  * and must be placed on RAM-backed /tmp, not used as a durable counter. */
 static int snapshot_write(const char *path,const char *json) {
     char tmp[1024];
     if(strlen(path)>900)return -1;
-    snprintf(tmp,sizeof tmp,"%s.tmp.XXXXXX",path);
+    snprintf(tmp,sizeof tmp,"%.900s.tmp.XXXXXX",path);
     int fd=mkstemp(tmp);
     if(fd<0)return -1;
     FILE *f=fdopen(fd,"w");
@@ -278,7 +345,7 @@ static int read_ip(const char *path,char ip[16]) {
 }
 static int save_ip(const char *path,const char *ip) {
     char tmp[1024];if(strlen(path)>900)return -1;
-    snprintf(tmp,sizeof tmp,"%s.tmp.XXXXXX",path);
+    snprintf(tmp,sizeof tmp,"%.900s.tmp.XXXXXX",path);
     int fd=mkstemp(tmp);if(fd<0)return -1;
     char data[20];int n=snprintf(data,sizeof data,"%s\n",ip);
     int ok=n>0&&(size_t)n<sizeof data&&write(fd,data,(size_t)n)==n&&!fsync(fd);
@@ -354,9 +421,9 @@ static int ram_path(const char *p){
         !strstr(p,"/./")&&p[n-1]!='/'&&strcmp(p+n-3,"/..")&&strcmp(p+n-2,"/.");
 }
 static int same_path(const char *a,const char *b){return a&&b&&!strcmp(a,b);}
-static void usage(void){fprintf(stderr,"Usage: toon-ecoflow (--host IPv4 | --host-file PATH) [--port 502] [--unit 1] [--interval 30] [--request-gap-ms 2000] [--verbose] [--battery] [--snapshot PATH] [--once] [--state PATH [--init]] [--publish-test] [--host-file PATH --host-request PATH --settings PATH] [--log PATH] [--startup-delay SEC]\n");}
+static void usage(void){fprintf(stderr,"Usage: toon-ecoflow (--host IPv4 | --host-file PATH) [--port 502] [--unit 1] [--interval 30] [--request-gap-ms 2000] [--verbose] [--battery] [--snapshot PATH] [--once] [--state PATH [--init]] [--daily-zone ZONE] [--publish-test] [--host-file PATH --host-request PATH --settings PATH] [--log PATH] [--startup-delay SEC]\n");}
 int main(int argc,char **argv){
-    const char *ip=NULL,*path=NULL,*snapshot=NULL,*hostfile=NULL,*request=NULL,*settings=NULL,*log=NULL;unsigned port=502,unit=1,interval=30,delay=0;int once=0,init=0,pub=0,battery=0,lock=-1,fd=-1,rc=0;
+    const char *ip=NULL,*path=NULL,*snapshot=NULL,*hostfile=NULL,*request=NULL,*settings=NULL,*log=NULL,*zone=NULL;unsigned port=502,unit=1,interval=30,delay=0;int once=0,init=0,pub=0,battery=0,lock=-1,fd=-1,rc=0;
     for(int i=1;i<argc;i++){
         const char *a=argv[i];
         if(!strcmp(a,"--once"))once=1;
@@ -370,6 +437,7 @@ int main(int argc,char **argv){
         else if(i+1<argc&&!strcmp(a,"--settings"))settings=argv[++i];
         else if(i+1<argc&&!strcmp(a,"--log"))log=argv[++i];
         else if(i+1<argc&&!strcmp(a,"--startup-delay")){if(number(argv[++i],0,300,&delay))goto bad;}
+        else if(i+1<argc&&!strcmp(a,"--daily-zone"))zone=argv[++i];
         else if(i+1<argc&&!strcmp(a,"--state"))path=argv[++i];
         else if(i+1<argc&&!strcmp(a,"--snapshot"))snapshot=argv[++i];
         else if(i+1<argc&&!strcmp(a,"--port")){if(number(argv[++i],1,65535,&port))goto bad;}
@@ -383,11 +451,13 @@ int main(int argc,char **argv){
         if(ip||!path||init||read_ip(hostfile,configured))goto bad;
         ip=configured;
     }
-    if(!ip||!valid_ip(ip)||((init||pub)&&!path)||
+    if(!ip||!valid_ip(ip)||((init||pub||zone)&&!path)||
        ((request||settings)&&(!hostfile||!request||!settings))||
        (request&&(!ram_path(request)||!ram_path(settings)))||
        (log&&!ram_path(log))||(snapshot&&!ram_path(snapshot)))goto bad;
-    const char *files[]={hostfile,request,settings,log,snapshot,path};
+    char daypath[1024]="";
+    if(zone){if(strlen(path)>890)goto bad;snprintf(daypath,sizeof daypath,"%s.daily",path);}
+    const char *files[]={hostfile,request,settings,log,snapshot,path,zone?daypath:NULL};
     for(unsigned a=0;a<sizeof files/sizeof files[0];a++)
         for(unsigned b=a+1;b<sizeof files/sizeof files[0];b++)
             if(same_path(files[a],files[b]))goto bad;
@@ -407,6 +477,11 @@ int main(int argc,char **argv){
         if(lfd!=STDERR_FILENO)close(lfd);
         trim_log();
         fprintf(stderr,"service started; host=%s, startup delay=%u seconds\n",ip,delay);
+    }
+    struct daily day={0};int day_enabled=0;
+    if(zone&&*zone){
+        if(daily_timezone(zone)||daily_load(daypath,&day)<0)fprintf(stderr,"daily timezone or checkpoint invalid; daily reporting disabled\n");
+        else day_enabled=1;
     }
     struct capacity_check capcheck={0,0};
     settings_report(settings,ip,"","ready");
@@ -444,12 +519,35 @@ int main(int argc,char **argv){
         if(read_result||now<=0){
             c.pending=0;capcheck.pending=0;snprintf(json,sizeof json,"{\"schemaVersion\":1,\"sampledAt\":%"PRId64",\"result\":\"error\",\"status\":\"read-failed\"}",now);rc=1;
         }else{
+            struct counter before=c;
             const char *status=advance(&c,&s,now);
             int ok=accepted(status);int persisted=1;
             if(path&&ok&&(!durable.group||c.resets!=durable.resets||
                  (c.total!=durable.total&&mono()-checkpoint>=300000))){
                 if(save(path,&c)){persisted=0;fprintf(stderr,"checkpoint failed; publication held\n");}
                 else{durable=c;checkpoint=mono();}
+            }
+            char daily_json[256]="";
+            if(day_enabled&&ok&&persisted){
+                int64_t start,end;
+                if(!day_bounds(now,&start,&end)){
+                    struct daily next=day;
+                    int changed=daily_next(&next,&before,&c,start,now);
+                    if(changed>0){
+                        /* Commit lifetime first so daily baseline is never ahead
+                         * of the recoverable lifetime state. */
+                        if(c.total!=durable.total||!durable.group){
+                            if(save(path,&c))changed=-1;
+                            else {durable=c;checkpoint=mono();}
+                        }
+                        if(changed>0&&daily_save(daypath,&next))changed=-1;
+                        if(changed>0)day=next;
+                    }
+                    if(changed>=0)snprintf(daily_json,sizeof daily_json,
+                        ",\"daily\":{\"start\":%"PRId64",\"end\":%"PRId64",\"wh\":%"PRId64",\"partial\":%s}",
+                        start,end,c.total-day.base,(day.partial||day.resets!=c.resets)?"true":"false");
+                    else fprintf(stderr,"daily checkpoint unavailable\n");
+                }
             }
             int published=pub&&ok&&persisted&&durable.group&& !bxt_publish(&fd,durable.total,s.power);
             struct battery b={0.0,0,0};const char *bs=NULL;
@@ -467,8 +565,8 @@ int main(int argc,char **argv){
                     }
                 }else {capcheck.pending=0;snprintf(battery_json,sizeof battery_json,",\"battery\":{\"status\":\"%s\",\"sampledAt\":%"PRId64",\"powerW\":null,\"socPercent\":null,\"fullCapacityWh\":null,\"estimatedStoredWh\":null}",bs,battery_time);}
             }
-            snprintf(json,sizeof json,"{\"schemaVersion\":1,\"sampledAt\":%"PRId64",\"result\":\"ok\",\"groupId\":%"PRIu32",\"deviceCount\":%u,\"onlineCount\":%u,\"pvPowerW\":%.3f,\"rawSolarWh\":%"PRId64",\"adjustedSolarWh\":%"PRId64",\"status\":\"%s\",\"resetCount\":%u,\"publishedTest\":%s%s}",
-                now,s.group,s.devices,s.online,s.power,s.raw,c.total,status,c.resets,published?"true":"false",battery_json);
+            snprintf(json,sizeof json,"{\"schemaVersion\":1,\"sampledAt\":%"PRId64",\"result\":\"ok\",\"groupId\":%"PRIu32",\"deviceCount\":%u,\"onlineCount\":%u,\"pvPowerW\":%.3f,\"rawSolarWh\":%"PRId64",\"adjustedSolarWh\":%"PRId64",\"status\":\"%s\",\"resetCount\":%u,\"publishedTest\":%s%s%s}",
+                now,s.group,s.devices,s.online,s.power,s.raw,c.total,status,c.resets,published?"true":"false",battery_json,daily_json);
             rc=ok&&persisted&&(!pub||published)?0:1;
         }
         if(log)fprintf(stderr,"%s\n",json);

@@ -37,12 +37,13 @@ if [ -e "$link" ] || [ -L "$link" ]; then
             "$APPS/ecoFlow-0.2.0") previous_version=0.2.0;;
             "$APPS/ecoFlow-0.2.1") previous_version=0.2.1;;
             "$APPS/ecoFlow-0.2.2") previous_version=0.2.2;;
+            "$APPS/ecoFlow-0.2.3") previous_version=0.2.3;;
             *) die "Unsupported existing EcoFlow app version.";;
         esac
         [ "$upgrade" = yes ] && [ -d "$oldtarget" ] && [ ! -L "$oldtarget" ] &&
             [ -f "$oldtarget/version.txt" ] && [ "$(cat "$oldtarget/version.txt")" = "$previous_version" ] &&
             [ -s "$BASE/counter.state" ] && [ -x "$BASE/toon-ecoflow" ] &&
-            [ -f "$INIT" ] || die "Explicit --upgrade from an intact 0.1.0, 0.2.0, 0.2.1 or 0.2.2 installation required."
+            [ -f "$INIT" ] || die "Explicit --upgrade from an intact 0.1.0, 0.2.0, 0.2.1, 0.2.2 or 0.2.3 installation required."
     fi
 fi
 if [ -e "$target" ] || [ -L "$target" ]; then
@@ -61,12 +62,15 @@ done
 [ ! -L "$INIT" ] || die "Unexpected init script symlink."
 if [ -e "$INIT" ]; then
     if ! cmp -s "$INIT" "$here/toon-ecoflow.init"; then
-        [ "$upgrade" = yes ] && [ "$previous_version" = 0.1.0 ] &&
+        [ "$upgrade" = yes ] && [ -n "$previous_version" ] &&
             [ -x "$BASE/toon-ecoflow" ] || die "Existing init script differs; explicit upgrade required."
         # Only the previous shipped service script may be replaced automatically.
         set -- $(sha256sum "$INIT")
-        [ "$1" = 27927e1d830204ebe43ea44561706c1b61e8277fc1f7ce87c62486345ae5f987 ] ||
-            die "Previous init script was modified; review and back it up manually."
+        case "$1" in
+            27927e1d830204ebe43ea44561706c1b61e8277fc1f7ce87c62486345ae5f987|98ff6c908c20f2b51ec52791ddcf4dadc15423e13e993a9a3895775617b8cc20) :;;
+            *)
+            die "Previous init script was modified; review and back it up manually.";;
+        esac
     fi
 fi
 rc=/etc/rc5.d/S95toon-ecoflow

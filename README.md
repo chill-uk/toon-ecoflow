@@ -55,7 +55,7 @@ The 0.1.0 installer and automatic boot launch were verified on Toon 1. The nativ
 development package, not a ToonStore release. Existing Solar Panel integration
 may coexist, but avoid running duplicate native snapshot publishers.
 
-### Upgrade from 0.1.0, 0.2.0, 0.2.1 or 0.2.2 to 0.2.3
+### Upgrade from 0.1.0, 0.2.0, 0.2.1, 0.2.2 or 0.2.3 to 0.2.4
 
 Stop the installed service, copy and extract the rebuilt package, and run
 the installer with the currently configured host and the explicit upgrade flag:
@@ -67,9 +67,9 @@ sh install.sh --host MASTER_IPV4 --upgrade
 
 Do not pass --state-from on upgrades. The old QML directory remains installed
 but inactive, and the old driver, init script, host and checkpoint are backed
-up in /mnt/data/tsc/toon-ecoflow/backup-0.1.0/, backup-0.2.0/, backup-0.2.1/ or backup-0.2.2/. The live persistent checkpoint
+up in /mnt/data/tsc/toon-ecoflow/backup-0.1.0/, backup-0.2.0/, backup-0.2.1/, backup-0.2.2/ or backup-0.2.3/. The live persistent checkpoint
 is retained, not restored from the backup. Reboot after installation to load
-the new QML. Only the known 0.1.0 service script can be replaced automatically when it differs from the current service.
+the new QML. Only the known shipped service scripts are eligible for automatic replacement when they differ from the current service.
 
 Open the main Toon menu, then Settings → EcoFlow to enter a new IPv4 address
 using a numeric keypad. No tile needs to be added first. The settingsFrame
@@ -148,7 +148,7 @@ Battery reads use the same validated FC03 transport and add five requests includ
 
 The app under `app/ecoFlow/` is a Toon 1/2 QtQuick 2.1-compatible design candidate, using the existing Toon app/widget APIs demonstrated by [Solar Panel](https://github.com/ToonSoftwareCollective/solarPanel). Device rendering and launcher registration were verified on rooted Toon 1 with firmware 6.1.8. No installation, reboot or configuration modification is performed by the build.
 
-Four home tiles open an overview: battery SOC, estimated stored energy, signed battery power, and instantaneous solar power. The app reads a small RAM-backed file through Toon's existing FileIO module every ten seconds. It never contacts EcoFlow, writes to RRD, or launches a background process; the settings screen submits a validated address request in RAM for the driver. Zero is a valid measurement; malformed, disconnected, incomplete and stale readings display as unavailable. The UI considers snapshots older than 180 seconds stale, and battery timestamps are checked separately.
+Four recommended home tiles open an overview: battery SOC with estimated stored energy, signed battery power, instantaneous solar power, and cumulative solar today. The original standalone stored-energy tile remains registered for existing layouts. The app reads a small RAM-backed file through Toon's existing FileIO module every ten seconds. It never contacts EcoFlow, writes to RRD, or launches a background process; the settings screen submits a validated address request in RAM for the driver. Zero is a valid measurement; malformed, disconnected, incomplete and stale readings display as unavailable. The UI considers snapshots older than 180 seconds stale, and battery timestamps are checked separately.
 
 ```sh
 ./toon-ecoflow --host MASTER_IPV4 --battery --interval 30 \
@@ -163,7 +163,7 @@ make test
 node tests/test_telemetry.js
 ```
 
-Before copying the app into the active QML directory, verify the Toon firmware's actual launcher discovery/install procedure and available RAM. Stage the app directory separately; do not overwrite existing apps or modify the stock QML launcher. The initial prototype uses no additional icons, graph libraries, database schema, or battery-control API. The power sign convention and Qt runtime behavior still need device tests.
+Before copying the app into the active QML directory, verify the Toon firmware's actual launcher discovery/install procedure and available RAM. Stage the app directory separately; do not overwrite existing apps or modify the stock QML launcher. The app uses local PNG icons and simple Qt Quick primitives, no graph libraries, RRD schema changes, or battery-control API. The power sign convention and Qt runtime behavior still need device tests.
 
 ## Optional checkpoint and experimental publication
 
@@ -228,3 +228,15 @@ The gate deliberately rejects binaries with missing or incompatible kernel notes
 Run `sh scripts/build-toon1.sh` on a Docker host with ARM Linux emulation enabled. The script uses an official, digest-pinned ARMv5 Debian Jessie image that already includes GCC 4.9-era development tools and glibc 2.19 ([image history](https://hub.docker.com/layers/library/php/7.1-jessie/images/sha256-a089cca89fc945c4a3fcbf425484985e1f121b06473bb1ae1f1e3afa3671f346)). Its image happens to be distributed as PHP 7.1 Jessie; PHP is never executed, linked or deployed. This legacy software is end-of-life and is used only in a read-only, non-root, network-isolated build container. No apt downloads, credential mounting or insecure repository-signature overrides are needed.
 
 The script enforces the ARM EABI/loader, soft-float, glibc version and Linux ABI note, runs counter tests under ARM emulation, strips the binary and writes `dist/toon1/` containing the executable, checksum and ABI report. GitHub Actions uploads those files and the offline installer archive only if the build passes. These are experimental test artifacts, not a production release. ARM emulation uses the host kernel and cannot demonstrate compatibility with the actual old Toon kernel or firmware libc builds. On-device preview remains mandatory.
+
+
+### 0.2.4 dashboard and daily energy
+
+- The combined charge tile retains the original SOC widget URL and includes estimated stored/full capacity. The old energy tile remains selectable so saved layouts do not break. Replace it manually with Solar today if desired.
+- Transparent 96×96 PNG thumbnails are packaged locally; no Qt SVG plugin or network access required.
+- Battery power is still a signed float from FC03 address 0x9E4D. Positive and negative readings are displayed without asserting charge/discharge direction. Compare with EcoFlow during known grid charging and known battery discharge before enabling directional labels.
+- Solar today derives from accepted, reset-aware system-wide cumulative PV increments, not from battery power or the native Toon RRD. The service reads Toon's configured timezone at startup; for Europe/Amsterdam without tzdata it uses the modern CET/CEST rule. Unsupported zones or damaged daily checkpoints disable only the daily metric.
+- The separate `counter.state.daily` checkpoint is written at first accepted daily sample and at rollover; lifetime state is checkpointed first. Upgrade preserves the existing STREAM1 file. A first installation/upgrade during the day, a gap spanning midnight with an unknown increment, or a confirmed meter reset can undercount that day's generation; the tile explicitly marks it partial. It never imports pre-install historical production or claims an exact total from missing samples.
+- Small cumulative bars are sampled in RAM only; one point per elapsed local-day hour (23/24/25-hour DST days), no historical backfill. GUI restart clears the bars, not today's underlying counter.
+- No production RRD logger, configuration, or database is modified. Native publication remains disabled by the installed service.
+- Device checks pending: actual picker rendering, tile layout (normal and dimmed), timezone rollover, restart/upgrade on Toon 1, and battery sign during confirmed charge/discharge.

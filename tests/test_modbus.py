@@ -145,6 +145,31 @@ class Test(unittest.TestCase):
             self.assertEqual(d,json.loads(snap.read_text()))
             self.assertEqual(d["result"],"error")
             self.assertNotIn("battery",d)
+    def test_daily_counter_restart_and_invalid_checkpoint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state=Path(tmp)/"counter.state"
+            args=("--state",str(state),"--daily-zone","UTC")
+            p,d=self.run_driver(*args,"--init")
+            self.assertEqual(p.returncode,0,p.stderr)
+            self.assertEqual(d["daily"]["wh"],0)
+            self.assertTrue(d["daily"]["partial"])
+            self.assertFalse(d["publishedTest"])
+            day=Path(str(state)+".daily")
+            checkpoint=day.read_bytes()
+            self.server.kwh=3.801
+            p,d=self.run_driver(*args)
+            self.assertEqual(p.returncode,0,p.stderr)
+            self.assertEqual(d["daily"]["wh"],20)
+            self.assertEqual(day.read_bytes(),checkpoint)
+            self.server.online=4
+            p,d=self.run_driver(*args)
+            self.assertNotIn("daily",d)
+            self.server.online=5
+            day.write_text("corrupt")
+            p,d=self.run_driver(*args)
+            self.assertEqual(p.returncode,0,p.stderr)
+            self.assertNotIn("daily",d)
+            self.assertEqual(day.read_text(),"corrupt")
     def test_service_recovers_without_restart(self):
         self.server.exception=True
         p=subprocess.Popen(["./toon-ecoflow","--host","127.0.0.1","--port",

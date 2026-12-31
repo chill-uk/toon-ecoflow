@@ -9,6 +9,7 @@ function fresh(timestamp, now) {
 }
 function empty(reason) {
     return { status: reason, solarOk: false, batteryOk: false, energyOk: false,
+        todayOk: false, today: "--", dayStart: 0, dayEnd: 0, todayWh: 0, partial: true, history: [],
         topologyOk: false, online: "--", age: "--", solar: "--",
         soc: "--", stored: "--", capacity: "--", batteryPower: "--", level: 0 }
 }
@@ -30,6 +31,22 @@ function decode(text, now) {
         m.solarOk = true
         m.solar = String(Math.round(d.pvPowerW))
     }
+    var day = d.daily
+    if (day && /^(baseline|advanced|unchanged|reset-confirmed)$/.test(d.status) &&
+        numberIn(day.start, 1577836800, d.sampledAt) &&
+        numberIn(day.end - day.start, 82800, 90000) &&
+        numberIn(day.end, now + 1, now + 90000) &&
+        d.sampledAt < day.end && typeof day.partial === "boolean" &&
+        numberIn(d.adjustedSolarWh, 0, 2147483647) &&
+        numberIn(day.wh, 0, d.adjustedSolarWh) && day.wh % 1 === 0) {
+        m.todayOk = true
+        m.todayWh = day.wh
+        m.today = (day.wh / 1000).toFixed(2)
+        m.dayStart = day.start
+        m.dayEnd = day.end
+        m.sampledAt = d.sampledAt
+        m.partial = day.partial
+    }
     var b = d.battery
     if (b && b.status === "ok" && fresh(b.sampledAt, now) &&
         numberIn(b.socPercent, 0, 100) &&
@@ -43,7 +60,8 @@ function decode(text, now) {
             m.stored = (b.estimatedStoredWh / 1000).toFixed(2)
             m.capacity = (b.fullCapacityWh / 1000).toFixed(2)
         }
-        m.batteryPower = (b.powerW > 0 ? "+" : "") + Math.round(b.powerW)
+        var watts = Math.round(b.powerW)
+        m.batteryPower = (watts > 0 ? "+" : "") + watts
     }
     if (!m.solarOk && !m.batteryOk) m.status = "Invalid data"
     else if (!m.batteryOk) m.status = "Battery unavailable"
@@ -59,4 +77,14 @@ function validIPv4(value) {
         if (!/^(0|[1-9][0-9]{0,2})$/.test(parts[i]) || Number(parts[i]) > 255) return false
     }
     return true
+}
+
+// RAM-only cumulative history: one actual reading per elapsed local-day hour.
+function addPoint(history, m) {
+    var points = history.slice(0)
+    if (!m.todayOk) return points
+    var slot = Math.floor((m.sampledAt - m.dayStart) / 3600)
+    if (slot < 0 || slot >= 25) return points
+    points[slot] = m.todayWh
+    return points
 }
