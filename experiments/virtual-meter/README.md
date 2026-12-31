@@ -1,7 +1,7 @@
 # Virtual solar meter — offline compatibility experiment
 
-**Not installable. Do not pipe this program's output into nc or the live
-BoxTalk hub.** This is a Python 3 lab fixture, not a driver, and is excluded
+**The Python fixture is not installable. Do not pipe its output into nc or
+the live BoxTalk hub.** It is a lab fixture, not a driver, and is excluded
 from Toon installation packages. It has no networking, filesystem state,
 RRD writing, Modbus access or thermostat controls.
 
@@ -72,5 +72,58 @@ in the real EcoFlow daemon. No battery measurements participate.
 5. Port just the verified protocol to the existing C daemon with explicit
    opt-in, persistent counter continuity, rollback, and guarded installer.
 
-Current status: offline fixture tests only. Neither compatibility with
-the actual driver nor safe production measurement ingestion is established.
+Current status: offline fixture and registration-probe mock tests only.
+Neither compatibility with the actual driver nor safe production measurement
+ingestion is established.
+
+## Registration-only C probe
+
+`probe.c` is a separate, deliberately incomplete experiment. It can respond
+to connection status, synthetic product/version/serial identification and
+the two observed report-configuration actions. It deliberately withholds
+every MeterGet and electricity measurement query, never sends notify
+messages, never invokes configuration or RRD actions and never accesses
+EcoFlow. It cannot provide actual solar production.
+
+Run the offline C self-tests and loopback mock hub (Mac/Linux only):
+
+    python3 -m unittest -v test_probe
+
+Build a separate Toon 1 artifact from the repository root:
+
+    sh experiments/virtual-meter/build-toon1.sh
+
+The pinned ARMv5TE build performs offline tests and the existing preliminary
+ABI checks. The output is `dist/meter-probe/toon-ecoflow-meter-probe`.
+It is intentionally outside the normal package and is never auto-started.
+
+**Live discovery is not read-only:** hdrv_p1 can create persistent records,
+change connected-device state and trigger configuration saves. Neither the
+mock-hub tests nor the fixture prove how the real driver will react. Before
+any approved live test, stop competing experimental publishers, ensure
+legacy Solar Panel polling is disabled, verify SSH recovery, capture the
+current P1 readings and back up the real hdrv_p1 and hcb_rrd configuration.
+Do not rerun if a previous test left a virtual meter in the configuration.
+Never restore a stale whole config blindly while services are running.
+
+After review, copy the separate executable into /tmp, run its self-test,
+and explicitly acknowledge the persistent registration risk:
+
+    /tmp/toon-ecoflow-meter-probe --self-test
+    /tmp/toon-ecoflow-meter-probe --live-registration --ack-persistent-device 90
+
+The probe connects only to localhost:1337, checks for existing advertised
+lab identities for three seconds, announces once and logs bounded traffic
+for a maximum of 120 seconds. It sends a best-effort byebye on exit;
+this does **not** guarantee the driver removes the persistent device.
+It only responds to the local hostname's hdrv_p1 identifier and its own
+device UUIDs. The synthetic identities and product/serial metadata remain
+unverified against real registration. No SetSensorConfiguration call is
+implemented. Inspect the resulting config and P1 readings before any next
+stage. If there are unexpected changes, stop and investigate rather than
+reannouncing or enabling solar.
+
+Host checks: 13 parser/response cases, CLI rejection, identity collision
+refusal, fragmented/coalesced query traffic, withheld telemetry and byebye
+tested with a fake loopback hub. Native ARM build and real Toon registration
+remain untested.
