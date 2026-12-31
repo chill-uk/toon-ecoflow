@@ -45,12 +45,13 @@ if [ -e "$link" ] || [ -L "$link" ]; then
             "$APPS/ecoFlow-0.2.2") previous_version=0.2.2;;
             "$APPS/ecoFlow-0.2.3") previous_version=0.2.3;;
             "$APPS/ecoFlow-0.2.4") previous_version=0.2.4;;
+            "$APPS/ecoFlow-0.2.5") previous_version=0.2.5;;
             *) die "Unsupported existing EcoFlow app version.";;
         esac
         [ "$upgrade" = yes ] && [ -d "$oldtarget" ] && [ ! -L "$oldtarget" ] &&
             [ -f "$oldtarget/version.txt" ] && [ "$(cat "$oldtarget/version.txt")" = "$previous_version" ] &&
             [ -s "$BASE/counter.state" ] && [ -x "$BASE/toon-ecoflow" ] &&
-            [ -f "$INIT" ] || die "Explicit --upgrade from an intact 0.1.0, 0.2.0, 0.2.1, 0.2.2, 0.2.3 or 0.2.4 installation required."
+            [ -f "$INIT" ] || die "Explicit --upgrade from an intact 0.1.0, 0.2.0, 0.2.1, 0.2.2, 0.2.3, 0.2.4 or 0.2.5 installation required."
     fi
 fi
 if [ -e "$target" ] || [ -L "$target" ]; then

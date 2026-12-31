@@ -14,24 +14,50 @@ App {
     property EcoFlowOverview ecoflowOverview
     property var telemetry: Telemetry.empty("Waiting for data")
 
+    property var pickerBridge: null
+    property string pickerCategory: "general"
+    property var pickerWidgets: []
+
     function init() {
         registry.registerWidget("screen", overviewUrl, root, "ecoflowOverview")
         registry.registerWidget("settingsFrame", settingsFrameUrl, root, "ecoFlowSettingsFrame",
                                 {categoryName: "EcoFlow", categoryWeight: 320})
-        // Toon 1's picker uses image://scaled + qtUtils.urlPath(), not a
-        // normal QML Image. Use firmware resources for the picker; the
-        // live metric cards still use our packaged transparent PNGs.
-        // Picker labels have only 88 logical pixels and do not wrap.
-        registerMetric("EcoFlowSocTile.qml", "Battery %", "qrc:/tsc/solarPanel_bars.png")
-        registerMetric("EcoFlowEnergyTile.qml", "Stored", "qrc:/tsc/solarPanel_kwh.png")
-        registerMetric("EcoFlowPowerTile.qml", "Battery W", "qrc:/apps/statusUsage/drawables/tile_elec_thumb.svg")
-        registerMetric("EcoFlowSolarTile.qml", "Solar W", "qrc:/tsc/solarPanel_now.png")
-        registerMetric("EcoFlowSolarTodayTile.qml", "Solar day", "qrc:/tsc/solarPanel_graph0.png")
+        // Optional firmware integration: load separately so an unavailable
+        // internal resource cannot prevent the app from being discovered.
+        try {
+            var component = Qt.createComponent("EcoFlowPicker.qml")
+            if (component.status === Component.Ready) {
+                pickerBridge = component.createObject(root)
+                if (pickerBridge)
+                    pickerCategory = pickerBridge.selectCategory()
+            }
+        } catch (e) {
+            console.log("EcoFlow picker extension unavailable:", e)
+            pickerCategory = "general"
+        }
+        // Keep the five original URLs. The four current tiles come first,
+        // with the redundant legacy stored-energy tile last.
+        registerMetric("EcoFlowSocTile.qml", "Battery %", "qrc:/tsc/solarPanel_bars.png", "battery", 310)
+        registerMetric("EcoFlowPowerTile.qml", "Battery W", "qrc:/apps/statusUsage/drawables/tile_elec_thumb.svg", "power", 320)
+        registerMetric("EcoFlowSolarTile.qml", "Solar W", "qrc:/tsc/solarPanel_now.png", "solar", 330)
+        registerMetric("EcoFlowSolarTodayTile.qml", "Solar day", "qrc:/tsc/solarPanel_graph0.png", "today", 340)
+        registerMetric("EcoFlowEnergyTile.qml", "Stored", "qrc:/tsc/solarPanel_kwh.png", "energy", 350)
+        refreshPicker()
     }
-    function registerMetric(path, label, icon) {
-        registry.registerWidget("tile", Qt.resolvedUrl(path), root, null,
-                                {thumbLabel: label, thumbIcon: icon, thumbIconVAlignment: "center", thumbCategory: "general",
-                                 thumbWeight: 30, baseTileWeight: 10})
+    function registerMetric(path, label, icon, key, weight) {
+        var uid = registry.registerWidget("tile", Qt.resolvedUrl(path), root, null,
+                                {thumbLabel: label, thumbIcon: icon, thumbIconVAlignment: "center", thumbCategory: pickerCategory,
+                                 thumbWeight: weight, baseTileWeight: 10})
+        pickerWidgets.push({uid: uid, key: key})
+    }
+    function refreshPicker() {
+        if (pickerBridge) {
+            try {
+                pickerBridge.refreshIcons(pickerCategory, pickerWidgets, root)
+            } catch (e) {
+                console.log("EcoFlow picker icons unavailable:", e)
+            }
+        }
     }
     FileIO {
         id: snapshot
@@ -40,6 +66,7 @@ App {
     property var dailyHistory: []
     property real historyStart: 0
     function refresh() {
+        refreshPicker()
         try {
             var next = Telemetry.decode(snapshot.read(), Math.floor(Date.now()/1000))
             if (next.todayOk) {

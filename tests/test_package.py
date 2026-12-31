@@ -4,6 +4,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import tarfile
 
 root = Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory() as tmp:
@@ -31,6 +32,14 @@ with tempfile.TemporaryDirectory() as tmp:
     assert subprocess.check_output([str(binary), "--version"], text=True).strip() == "toon-ecoflow " + version
     manifest()
     package(0)
+    with tarfile.open(out / "toon-ecoflow-toon1.tar.gz", "r:gz") as archive:
+        prefix = "toon-ecoflow-toon1/"
+        manifest_text = archive.extractfile(prefix + "SHA256SUMS").read().decode()
+        for name in ("EcoFlowPicker.qml", "picker-battery.png", "picker-power.png",
+                     "picker-solar.png", "picker-today.png", "picker-energy.png"):
+            rel = "ecoFlow/" + name
+            assert archive.extractfile(prefix + rel).read() == (t / rel.replace("ecoFlow/", "app/ecoFlow/")).read_bytes()
+            assert "  " + rel + "\n" in manifest_text
     good = binary.read_bytes()
     binary.write_text("#!/bin/sh\nexit 2\n")
     manifest()  # valid checksums, wrong driver
