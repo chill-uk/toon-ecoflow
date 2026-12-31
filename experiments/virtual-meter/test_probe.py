@@ -143,7 +143,7 @@ class ProbeTest(unittest.TestCase):
         self.config.write_text("<Config>"+device(PHYSICAL, physical_mask)+
                                (device(PARENT, 64) if solar else "")+"</Config>")
 
-    def assignment_dialogue(self, fail=False, bad_disk=False):
+    def assignment_dialogue(self, fail=False, bad_disk=False, unexpected=False, assigned=False):
         self.fixture()
         self.assignment_config()
         server = self.hub()
@@ -168,8 +168,8 @@ class ProbeTest(unittest.TestCase):
             self.assertEqual(self.read_frame(stream)[0].tag, "{"+NS+"default:1}GetSensorConfiguration")
             if bad_disk:
                 self.assignment_config(16)
-            reply("GetSensorConfiguration", block(PHYSICAL, ["p1Gas"]) if fail else physical)
-            if fail or bad_disk:
+            reply("GetSensorConfiguration", (block(PHYSICAL, ["p1Gas"]) if fail else physical) + "\n   " + block(PARENT, ["analogSolar"] if assigned else []) + (block(EXPORT, []) if unexpected else ""))
+            if fail or bad_disk or unexpected or assigned:
                 self.assertEqual(self.read_frame(stream).get("nts"), "ssdp:byebye")
                 stdout, stderr = p.communicate(timeout=6)
                 self.assertNotEqual(p.returncode, 0)
@@ -204,6 +204,12 @@ class ProbeTest(unittest.TestCase):
 
     def test_assignment_refuses_changed_disk_configuration(self):
         self.assignment_dialogue(bad_disk=True)
+
+    def test_assignment_refuses_extra_device(self):
+        self.assignment_dialogue(unexpected=True)
+
+    def test_assignment_refuses_already_assigned_meter(self):
+        self.assignment_dialogue(assigned=True)
 
     def test_selftest_and_cli(self):
         subprocess.run([self.bin, "--self-test"], check=True)
