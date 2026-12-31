@@ -219,7 +219,7 @@ class ProbeTest(unittest.TestCase):
             if synthetic:
                 notification(EXPORT, "Quantity", "1674")
                 client.sendall(meter(EXPORT, 2))
-                notification(EXPORT, "Flow", "5.000")
+                notification(EXPORT, "Flow", "10.000")
                 notification(PARENT, "Flow", "0.000")
                 if production_resumes:
                     sample["pvPowerW"] = 6
@@ -283,6 +283,48 @@ class ProbeTest(unittest.TestCase):
             if synthetic:
                 self.assertEqual(stdout.count(b"DIAGNOSTIC STEP sent"), 1)
                 self.assertIn(b"DIAGNOSTIC complete=1", stdout)
+
+    def native_readback_dialogue(self, quantity="1675"):
+        solar = "5f49a24e-f065-40db-a0fd-75ba0457984b"
+        server = self.hub()
+        p = subprocess.Popen([self.bin, "--read-native-solar", solar],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(lambda: p.kill() if p.poll() is None else None)
+        with server.accept()[0] as client, client.makefile("rb") as stream:
+            client.settimeout(8)
+            connect = self.read_frame(stream)
+            self.assertEqual(connect.get("nts"), "ssdp:connect")
+            observer = connect.get("uuid")
+            self.assertNotIn(observer, (ROOT, PARENT, EXPORT))
+            for i, (key, value) in enumerate((("Flow", "10"), ("Quantity", quantity))):
+                q = self.read_frame(stream)
+                self.assertEqual(q.tag, "query")
+                self.assertEqual(q.get("destuuid"), solar)
+                self.assertEqual(q.get("serviceid"), SERVICE+"Electricity"+key+"Meter")
+                self.assertEqual(q[0].findtext("varName"), "CurrentElectricity"+key)
+                rid = q.get("requestid")
+                def response(sender, v):
+                    return (f'<query class="response" uuid="{sender}" destuuid="{observer}" serviceid="{q.get("serviceid")}" requestid="{rid}">'
+                            f'<u:QueryStateVariableResponse xmlns:u="{NS}Electricity{key}Meter:1"><CurrentElectricity{key}>{v}</CurrentElectricity{key}>'
+                            f'<requestId>{rid}</requestId></u:QueryStateVariableResponse></query>\0').encode()
+                client.sendall(response(EXPORT, "9999")+response(solar, value))
+            self.assertEqual(stream.read(1), b"")
+            stdout, stderr = p.communicate(timeout=6)
+            self.assertEqual(p.returncode, 0 if quantity else 1, (stdout, stderr))
+            self.assertIn(b"NATIVE Flow: 10.000 W", stdout)
+            self.assertIn(b"NATIVE Quantity: 1675.000 Wh" if quantity else b"NATIVE Quantity: response without usable value", stdout)
+            self.assertNotIn(b"9999", stdout)
+
+    def test_native_readback_is_query_only(self):
+        self.native_readback_dialogue()
+
+    def test_native_readback_reports_missing_quantity(self):
+        self.native_readback_dialogue(quantity="")
+
+    def test_native_readback_rejects_virtual_uuid(self):
+        for uuid in (PARENT, EXPORT, "not-a-uuid"):
+            p = subprocess.run([self.bin, "--read-native-solar", uuid], capture_output=True)
+            self.assertEqual(p.returncode, 2)
 
     def test_synthetic_meter_single_step(self):
         self.assignment_dialogue(async_meter=True, synthetic=True)

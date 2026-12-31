@@ -7,7 +7,7 @@ RRD writing, Modbus access or thermostat controls.
 
 ## Why this experiment exists
 
-The existing native publisher successfully feeds the solar flow logger,
+The existing native publisher previously fed the solar flow logger directly,
 but on the tested Toon the solar quantity logger repeatedly returns to
 the hdrv_p1 solar device UUID after rebinding. Repeatedly forcing the
 logger binding would fight the native engine. The alternative is to
@@ -316,12 +316,12 @@ real snapshot reporting exactly zero PV watts, and an explicit
 operator-confirmed native cumulative baseline in integer Wh. Before
 phase 4, initialization queries return zero power and the supplied
 export baseline, never a synthetic increment. After phase 4, flow
-reports use 5 W export and zero virtual import. The first export
+reports use 10 W export and zero virtual import. The first export
 quantity MeterGet completes with the supplied baseline; ten seconds
 later the probe sends exactly one additional export quantity
 notification at baseline + 1 Wh (even if no second request has arrived).
 Subsequent replies remain at that value. That deliberate diagnostic
-step is not an integration of the 5 W test power over time.
+step is not an integration of the 10 W test power over time.
 If no baseline MeterGet or step is sent, the mode exits unsuccessfully.
 A fresh valid real sample and unchanged physical assignment are
 required on every measurement send; actual generation, durable counter
@@ -355,3 +355,34 @@ The test runs for 30–120 seconds plus discovery preflight. Use the
 acceptance. Read the native RRDs and inspect the live solar service
 while the probe is still connected; a successful send is not proof of
 native accounting. This mode is never installed or started automatically.
+
+
+### Follow-up: native solar deadband and direct readback
+
+The first synthetic trial transmitted 5 W and 1674 → 1675 Wh, but the
+native flow archive recorded only zero and quantity archives had no new
+value. Offline disassembly of this firmware's `drm_handleElecFlow`
+(0x3e07c–0x3e080) shows `cmp r10, #6; movle r10, #0` on the solar path.
+The diagnostic now uses **10 W**, above that deadband; zero flow alone
+was not proof of positive ingestion. The `drm_discoHandler` creates
+usage types 11/12 for the parent/export child respectively; type 12
+(`elec_received`) with assignment bit 64 is explicitly routed to native
+solar output type 3 by `drm_handleElecFlow` and `drm_handleElecQuantity`.
+A separate `solar.<virtual UUID>` usage entry is not required for this
+meter family. Quantity acceptance remains unresolved.
+
+While the synthetic probe is running, use a second terminal and the
+native solar output UUID from the `solar` device entry in
+`config_hdrv_p1.xml` (NOT either virtual UUID). For the tested Toon:
+
+    /tmp/toon-ecoflow-meter-probe --read-native-solar 5f49a24e-f065-40db-a0fd-75ba0457984b
+
+This independent, read-only client uses a separate BoxTalk identity and
+queries the native flow and quantity state variables, not the lab meter.
+It does not announce a meter or send notifications, configuration actions,
+or RRD updates. It reports correlated query replies or missing values;
+exit 0 means both values were returned, not that accounting or history is
+correct. Compare before the diagnostic, after `DIAGNOSTIC STEP sent`, and
+with the RRDs. A missing quantity profile/response is evidence, not a
+reason to overwrite the native config or RRD files. Keep the existing
+baseline, dark-sample, physical assignment, and single-writer safeguards.

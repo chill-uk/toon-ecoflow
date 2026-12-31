@@ -311,7 +311,8 @@ static int diagnostic_ok(const struct meter_sample *initial,const struct meter_s
 static struct meter_sample diagnostic_wire(const struct meter_sample *actual,int64_t baseline,int verified,int stepped){
     struct meter_sample wire=*actual;
     wire.wh=baseline+stepped;
-    wire.watts=verified?5.0:0.0;
+    /* hdrv_p1 drm_handleElecFlow clamps solar <= 6 W to zero. */
+    wire.watts=verified?10.0:0.0;
     return wire;
 }
 static int live(unsigned seconds,int measurements,int assign,int async_meter,int64_t diagnostic_base){
@@ -529,7 +530,83 @@ static int selftest(void){
     puts("registration probe self-tests passed (17 frame cases + snapshot checks; no network)");
     return 0;
 }
+/* Independent read-only client for the native hdrv_p1 solar output.
+ * Do not announce a meter or use the live probe identity on this socket. */
+#define READBACK_ROOT "00000000-ec0f-4000-8000-000000000004"
+static int native_readback(const char *uuid){
+    if(strlen(uuid)!=36||!uuid_text(uuid)||!strncmp(uuid,"00000000-ec0f",13))return 2;
+    int fd=connect_local();
+    if(fd<0)return 1;
+    char msg[512],chunk[2048],*frame=malloc(CAP+1);
+    if(!frame){close(fd);return 1;}
+    unsigned seen=0,valid=0,sent=0;
+    size_t used=0,received=0;
+    int64_t start=now_ms(),deadline=start+12000;
+    snprintf(msg,sizeof msg,"<discovery nts=\"ssdp:connect\" uuid=\""READBACK_ROOT"\" type=\""DEV"hcb-ecoflow-readback:1\" version=\"v\" eofMarker=\"NULL\" sessionKey=\"%ld-%ld\"></discovery>",(long)getpid(),(long)time(NULL));
+    if(transmit(fd,msg))goto done;
+    const char *keys[]={"Flow","Quantity"};
+    while(!stopped&&now_ms()<deadline&&received<LIMIT&&seen!=3){
+        if(!sent&&now_ms()>=start+2000){
+            for(unsigned i=0;i<2;i++){
+                int n=snprintf(msg,sizeof msg,"<query class=\"invoke\" uuid=\""READBACK_ROOT"\" destuuid=\"%s\" serviceid=\""SVC"Electricity%sMeter\" requestid=\"solar-read-%u\"><u:QueryStateVariable xmlns:u=\""NS"Electricity%sMeter:1\"><varName>CurrentElectricity%s</varName><requestId>solar-read-%u</requestId><timeout>5</timeout></u:QueryStateVariable></query>",uuid,keys[i],i,keys[i],keys[i],i);
+                if(n<0||(size_t)n>=sizeof msg||transmit(fd,msg))goto done;
+            }
+            sent=1;
+        }
+        struct pollfd p={fd,POLLIN,0};int n=poll(&p,1,200);
+        if(n<0&&errno==EINTR)continue;
+        if(n<0)break;
+        if(!n)continue;
+        if(!(p.revents&POLLIN))break;
+        ssize_t r=recv(fd,chunk,sizeof chunk,0);
+        if(r<0&&(errno==EAGAIN||errno==EINTR))continue;
+        if(r<=0)break;
+        for(ssize_t i=0;i<r;i++){
+            received++;
+            if(chunk[i]){if(used==CAP)goto done;frame[used++]=chunk[i];continue;}
+            frame[used]=0;used=0;
+            const char *q=space(frame),*e=strchr(q,'>');
+            if(!sent||!e||strncmp(q,"<query ",7))continue;
+            char sender[64],dest[64],cls[24],svc[128],id[128];
+            if(attr(q+7,e,"uuid",sender,sizeof sender)!=1||strcmp(sender,uuid)||
+               attr(q+7,e,"destuuid",dest,sizeof dest)!=1||strcmp(dest,READBACK_ROOT)||
+               attr(q+7,e,"class",cls,sizeof cls)!=1||strcmp(cls,"response")||
+               attr(q+7,e,"serviceid",svc,sizeof svc)!=1||
+               attr(q+7,e,"requestid",id,sizeof id)!=1)continue;
+            for(unsigned j=0;j<2;j++){
+                char service[128],request[32],tag[64],close_tag[64];
+                snprintf(service,sizeof service,SVC"Electricity%sMeter",keys[j]);
+                snprintf(request,sizeof request,"solar-read-%u",j);
+                if(strcmp(svc,service)||strcmp(id,request)||(seen&(1u<<j)))continue;
+                snprintf(tag,sizeof tag,"<CurrentElectricity%s>",keys[j]);
+                snprintf(close_tag,sizeof close_tag,"</CurrentElectricity%s>",keys[j]);
+                const char *value=strstr(e+1,tag);
+                seen|=1u<<j;
+                printf("NATIVE RX %s\n",q);
+                if(value){
+                    value+=strlen(tag);char *end=NULL;errno=0;
+                    double v=strtod(value,&end);
+                    if(!errno&&end!=value&&v>=0&&v<=2147483647.0&&!strncmp(end,close_tag,strlen(close_tag))){
+                        valid|=1u<<j;
+                        printf("NATIVE %s: %.3f %s\n",keys[j],v,j?"Wh":"W");
+                    }
+                }
+                if(!(valid&(1u<<j)))printf("NATIVE %s: response without usable value\n",keys[j]);
+                fflush(stdout);
+            }
+        }
+    }
+done:
+    if(!(seen&1))puts("NATIVE Flow: no correlated response");
+    if(!(seen&2))puts("NATIVE Quantity: no correlated response");
+    close(fd);free(frame);
+    return valid==3?0:1;
+}
 int main(int argc,char **argv){
+    if(argc==3&&!strcmp(argv[1],"--read-native-solar")){
+        signal(SIGINT,halt);signal(SIGTERM,halt);signal(SIGPIPE,SIG_IGN);
+        return native_readback(argv[2]);
+    }
     if(argc==2&&!strcmp(argv[1],"--self-test"))return selftest();
     if(argc==2&&!strcmp(argv[1],"--check-snapshot")){
         struct meter_sample sample={0,0,0,0,0,0.0};
@@ -545,7 +622,7 @@ int main(int argc,char **argv){
     }
     if((diagnostic?(argc!=6||diagnostic_base<0):(argc!=4||
        (strcmp(argv[1],"--live-registration")&&strcmp(argv[1],"--live-measurements")&&strcmp(argv[1],"--live-solar-assignment")&&strcmp(argv[1],"--live-meter-get"))))||strcmp(argv[2],"--ack-persistent-device")){
-        fprintf(stderr,"Usage: %s --self-test | --check-snapshot | --live-registration/--live-measurements/--live-solar-assignment/--live-meter-get --ack-persistent-device SECONDS (10-120)\n"
+        fprintf(stderr,"Usage: %s --self-test | --check-snapshot | --read-native-solar UUID | --live-registration/--live-measurements/--live-solar-assignment/--live-meter-get --ack-persistent-device SECONDS (10-120)\n"
           "       %s --live-synthetic-meter --ack-persistent-device SECONDS (30-120) --ack-native-baseline-wh WH\n",argv[0],argv[0]);return 2;
     }
     char *end;long seconds=strtol(argv[3],&end,10);
