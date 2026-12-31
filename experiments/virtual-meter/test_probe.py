@@ -13,6 +13,7 @@ import xml.etree.ElementTree as ET
 ROOT = "00000000-ec0f-4000-8000-000000000001"
 PARENT = "00000000-ec0f-4000-8000-000000000002"
 EXPORT = "00000000-ec0f-4000-8000-000000000003"
+PHYSICAL = "27e877a9-7887-4807-ab10-556739f891ab"
 DRIVER = socket.gethostname() + ":hdrv_p1"
 SERVICE = "urn:hcb-hae-com:serviceId:"
 NS = "urn:hcb-hae-com:service:"
@@ -135,6 +136,74 @@ class ProbeTest(unittest.TestCase):
             stdout, stderr = p.communicate(timeout=6)
             self.assertNotEqual(p.returncode, 0)
             self.assertNotIn(b"<notify", stdout)
+
+    def assignment_config(self, physical_mask=18, solar=False):
+        def device(id, mask):
+            return f"<device><dependency>{id}</dependency><deviceId>0</deviceId><measureTypes>{mask}</measureTypes></device>"
+        self.config.write_text("<Config>"+device(PHYSICAL, physical_mask)+
+                               (device(PARENT, 64) if solar else "")+"</Config>")
+
+    def assignment_dialogue(self, fail=False, bad_disk=False):
+        self.fixture()
+        self.assignment_config()
+        server = self.hub()
+        p = self.launch("--live-solar-assignment")
+        with server.accept()[0] as client, client.makefile("rb") as stream:
+            client.settimeout(8)
+            self.assertEqual(self.read_frame(stream).get("nts"), "ssdp:connect")
+            self.assertEqual(self.read_frame(stream).get("nts"), "ssdp:alive")
+            for dest in (PARENT, EXPORT):
+                for key in ("Flow", "Quantity"):
+                    svc = "Electricity"+key+"Meter"
+                    client.sendall((f'<query class="invoke" uuid="{DRIVER}" destuuid="{dest}" serviceid="{SERVICE}{svc}" requestid="q1">'
+                        f'<u:QueryStateVariable xmlns:u="{NS}{svc}:1"><varName>CurrentElectricity{key}</varName>'
+                        '<requestId>q1</requestId><timeout>10</timeout></u:QueryStateVariable></query>\0').encode())
+                    self.assertEqual(self.read_frame(stream).tag, "query")
+            def reply(op, inner):
+                client.sendall((f'<action class="response" uuid="{DRIVER}" destuuid="{ROOT}" serviceid="{SERVICE}default">'
+                    f'<u:{op}Response xmlns:u="{NS}default:1">{inner}</u:{op}Response></action>\0').encode())
+            def block(id, sensors):
+                return "<device><sensors>"+"".join(f"<sensor>{s}</sensor>" for s in sensors)+f"</sensors><deviceUuid>{id}</deviceUuid></device>"
+            physical = block(PHYSICAL, ["p1Elec", "p1Gas"])
+            self.assertEqual(self.read_frame(stream)[0].tag, "{"+NS+"default:1}GetSensorConfiguration")
+            if bad_disk:
+                self.assignment_config(16)
+            reply("GetSensorConfiguration", block(PHYSICAL, ["p1Gas"]) if fail else physical)
+            if fail or bad_disk:
+                self.assertEqual(self.read_frame(stream).get("nts"), "ssdp:byebye")
+                stdout, stderr = p.communicate(timeout=6)
+                self.assertNotEqual(p.returncode, 0)
+                self.assertNotIn(b"SetSensorConfiguration", stdout)
+                return
+            action = self.read_frame(stream)
+            self.assertEqual(action[0].tag, "{"+NS+"default:1}SetSensorConfiguration")
+            devices = action[0].find("devices")
+            self.assertEqual(len(devices), 1)
+            self.assertEqual(devices[0].findtext("deviceUuid"), PARENT)
+            self.assertEqual(devices[0].findtext("sensors/sensor"), "analogSolar")
+            reply("SetSensorConfiguration", "<success>true</success>")
+            self.assertEqual(self.read_frame(stream)[0].tag, "{"+NS+"default:1}GetSensorConfiguration")
+            self.assignment_config(solar=True)
+            reply("GetSensorConfiguration", physical+block(PARENT, ["analogSolar"]))
+            for key, value in (("Flow", "183.500"), ("Quantity", "84")):
+                notify = self.read_frame(stream)
+                self.assertEqual(notify.tag, "notify")
+                self.assertEqual(notify.get("uuid"), EXPORT)
+                self.assertEqual(notify.findtext("CurrentElectricity"+key), value)
+            p.terminate()
+            self.assertEqual(self.read_frame(stream).get("nts"), "ssdp:byebye")
+            stdout, stderr = p.communicate(timeout=6)
+            self.assertEqual(p.returncode, 0, (stdout, stderr))
+            self.assertIn(b"VERIFIED:", stdout)
+
+    def test_assignment_success(self):
+        self.assignment_dialogue()
+
+    def test_assignment_refuses_wrong_live_configuration(self):
+        self.assignment_dialogue(fail=True)
+
+    def test_assignment_refuses_changed_disk_configuration(self):
+        self.assignment_dialogue(bad_disk=True)
 
     def test_selftest_and_cli(self):
         subprocess.run([self.bin, "--self-test"], check=True)
