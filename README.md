@@ -241,12 +241,14 @@ Run `sh scripts/build-toon1.sh` on a Docker host with ARM Linux emulation enable
 The script enforces the ARM EABI/loader, soft-float, glibc version and Linux ABI note, runs counter tests under ARM emulation, strips the binary and writes `dist/toon1/` containing the executable, checksum and ABI report. GitHub Actions uploads those files and the offline installer archive only if the build passes. These are experimental test artifacts, not a production release. ARM emulation uses the host kernel and cannot demonstrate compatibility with the actual old Toon kernel or firmware libc builds. On-device preview remains mandatory.
 
 
-### 0.2.5 native tile removal
+### 0.2.5 native tile removal and picker compatibility
 
 - Short taps use the inherited Tile click signal to open the existing overview.
 - Press and hold a home tile for about one second, then choose Toon's native remove button. This removes only the selected tile instance, not the app or its history.
-- The previous full-size MouseArea consumed the native long-press gesture. No widget URL, registry metadata, telemetry or RRD changes are needed.
-- Device validation pending: demonstrate short taps and native removal on Toon 1, and re-add a removed tile.
+- The previous full-size MouseArea consumed the native long-press gesture. Widget URLs, telemetry and RRD configuration are unchanged.
+- The Toon 1 picker allocates 88 logical pixels for an unwrapped label and loads thumbnails via its scaled image provider. Local PNG URLs did not render there on firmware 6.1.8. The picker now uses short labels and existing Toon/TSC resource URLs, while the actual tiles retain the packaged EcoFlow PNGs. The legacy stored-energy tile remains selectable as "Stored".
+- No firmware resource bundles are modified. Picker resource availability on other firmware/TSC versions is not yet verified.
+- Device validation pending: demonstrate short taps and native removal on Toon 1, re-add a removed tile, verify all five thumbnails and compact labels render without overlap.
 
 ### 0.2.4 dashboard and daily energy
 

@@ -18,15 +18,19 @@ App {
         registry.registerWidget("screen", overviewUrl, root, "ecoflowOverview")
         registry.registerWidget("settingsFrame", settingsFrameUrl, root, "ecoFlowSettingsFrame",
                                 {categoryName: "EcoFlow", categoryWeight: 320})
-        registerMetric("EcoFlowSocTile.qml", "Battery charge", "thumb-battery.png")
-        registerMetric("EcoFlowEnergyTile.qml", "Stored energy (legacy)", "thumb-energy.png")
-        registerMetric("EcoFlowPowerTile.qml", "Battery power", "thumb-power.png")
-        registerMetric("EcoFlowSolarTile.qml", "Solar power", "thumb-solar.png")
-        registerMetric("EcoFlowSolarTodayTile.qml", "Solar today", "thumb-today.png")
+        // Toon 1's picker uses image://scaled + qtUtils.urlPath(), not a
+        // normal QML Image. Use firmware resources for the picker; the
+        // live metric cards still use our packaged transparent PNGs.
+        // Picker labels have only 88 logical pixels and do not wrap.
+        registerMetric("EcoFlowSocTile.qml", "Battery %", "qrc:/tsc/solarPanel_bars.png")
+        registerMetric("EcoFlowEnergyTile.qml", "Stored", "qrc:/tsc/solarPanel_kwh.png")
+        registerMetric("EcoFlowPowerTile.qml", "Battery W", "qrc:/apps/statusUsage/drawables/tile_elec_thumb.svg")
+        registerMetric("EcoFlowSolarTile.qml", "Solar W", "qrc:/tsc/solarPanel_now.png")
+        registerMetric("EcoFlowSolarTodayTile.qml", "Solar day", "qrc:/tsc/solarPanel_graph0.png")
     }
     function registerMetric(path, label, icon) {
         registry.registerWidget("tile", Qt.resolvedUrl(path), root, null,
-                                {thumbLabel: label, thumbIcon: Qt.resolvedUrl(icon), thumbIconVAlignment: "center", thumbCategory: "general",
+                                {thumbLabel: label, thumbIcon: icon, thumbIconVAlignment: "center", thumbCategory: "general",
                                  thumbWeight: 30, baseTileWeight: 10})
     }
     FileIO {

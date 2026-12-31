@@ -141,3 +141,43 @@ for (const [file, metric] of [["Soc","soc"],["Energy","energy"],["Power","power"
                  new RegExp('EcoFlowMetricTile\\s*\\{\\s*metric:\\s*"' + metric + '"'));
 }
 console.log("Native tile input ownership and legacy widget registration checks passed");
+
+
+// Exercise actual registration functions, including the metadata delivered
+// to the firmware's fixed-width, resource-backed thumbnail component.
+const registered = [];
+const pickerContext = {
+    registry: {registerWidget: (...args) => registered.push(args)},
+    Qt: {resolvedUrl: name => "file:///qmf/qml/apps/ecoFlow/" + name},
+    root: {}, overviewUrl: "EcoFlowOverview.qml", settingsFrameUrl: "EcoFlowSettingsFrame.qml"
+};
+vm.createContext(pickerContext);
+for (const name of ["init", "registerMetric"]) {
+    const start = appQml.indexOf("    function " + name + "(");
+    const end = appQml.indexOf("\n    }", start);
+    assert.ok(start >= 0 && end > start);
+    vm.runInContext(appQml.slice(start, end + 6), pickerContext);
+}
+pickerContext.init();
+const expectedPicker = [
+    ["EcoFlowSocTile.qml", "Battery %", "qrc:/tsc/solarPanel_bars.png"],
+    ["EcoFlowEnergyTile.qml", "Stored", "qrc:/tsc/solarPanel_kwh.png"],
+    ["EcoFlowPowerTile.qml", "Battery W", "qrc:/apps/statusUsage/drawables/tile_elec_thumb.svg"],
+    ["EcoFlowSolarTile.qml", "Solar W", "qrc:/tsc/solarPanel_now.png"],
+    ["EcoFlowSolarTodayTile.qml", "Solar day", "qrc:/tsc/solarPanel_graph0.png"]
+];
+const pickerTiles = registered.filter(args => args[0] === "tile");
+assert.equal(pickerTiles.length, expectedPicker.length);
+for (const [i, [file, label, icon]] of expectedPicker.entries()) {
+    const [, url, owner, instance, meta] = pickerTiles[i];
+    assert.equal(url, pickerContext.Qt.resolvedUrl(file));
+    assert.equal(owner, pickerContext.root);
+    assert.equal(instance, null);
+    assert.equal(meta.thumbLabel, label);
+    assert.ok(meta.thumbLabel.length <= 9);
+    assert.equal(meta.thumbIcon, icon);
+    assert.equal(meta.thumbIconVAlignment, "center");
+    assert.equal(meta.thumbCategory, "general");
+}
+assert.equal(new Set(pickerTiles.map(args => args[4].thumbLabel)).size, expectedPicker.length);
+console.log("Compact picker labels, resource thumbnails and stable tile URLs passed");
