@@ -87,7 +87,7 @@ class ProbeTest(unittest.TestCase):
             self.assertEqual(announcement.find("device").get("uuid"), PARENT)
             def query(dest, service, key):
                 return ('<query class="invoke" uuid="%s" destuuid="%s" serviceid="%s%s" requestid="q1">'
-                        '<u:QueryStateVariable xmlns:u="%s%s:1"><varName>%s</varName>'
+                        '<u:QueryStateVariable xmlns:u="%s%s:1"><varName>%s</varName><requestId>q1</requestId><timeout>10</timeout>'
                         '</u:QueryStateVariable></query>\0' %
                         (DRIVER, dest, SERVICE, service, NS, service, key)).encode()
             status = query(PARENT, "ConnectedState", "IsConnected")
@@ -95,6 +95,7 @@ class ProbeTest(unittest.TestCase):
             client.sendall(status[30:] + query(EXPORT, "ElectricityQuantityMeter", "CurrentElectricityQuantity"))
             response = self.read_frame(stream)
             self.assertEqual(response.get("requestid"), "q1")
+            self.assertEqual(response[0].findtext("requestId"), "q1")
             self.assertEqual(response[0].findtext("IsConnected"), "1")
             # No measurement response should be sent. A second status query
             # serves as a stream marker without relying on a socket timeout.
