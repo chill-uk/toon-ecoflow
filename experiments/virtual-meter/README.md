@@ -386,3 +386,33 @@ correct. Compare before the diagnostic, after `DIAGNOSTIC STEP sent`, and
 with the RRDs. A missing quantity profile/response is evidence, not a
 reason to overwrite the native config or RRD files. Keep the existing
 baseline, dark-sample, physical assignment, and single-writer safeguards.
+
+### Lifecycle investigation (Toon 1)
+
+The 10 W diagnostic was accepted by the native solar flow service: the
+device log changed solar to 10 W and calculated household power from
+416 W to 426 W. Four seconds later the DinRailModule3Phase asset was
+deleted, solar became NaN and household power returned to 416 W, even
+though the probe process remained alive. Native quantity never acquired
+a usable value. This is a device lifecycle problem, not proof of a
+quantity unit or notification-format problem.
+
+Offline analysis of this firmware's hdrv_p1 found a five-second
+configuration-save timer (config_scheduleSave, 0x63894), an orphan
+removal path (subdev_init, 0x57498–0x57504) and a removal routine
+(rmvConnDev, 0x53e28) that clears the solar assignment via clearConnDev.
+The timing is consistent with a configuration or device lifecycle
+failure, but the exact removal trigger is not yet established.
+
+The assignment probe now re-reads the live sensor configuration six
+seconds after initial verification and periodically thereafter. It
+pauses measurement publication during verification and exits if the
+virtual solar assignment disappears, physical P1 assignments change,
+or the read-back fails or times out. The synthetic increment requires
+an additional successful read-back immediately before the step.
+This is a fail-closed diagnostic safeguard, not a persistence fix.
+The probe does not reassign the device in a loop or edit RRD files.
+Do not repeat synthetic trials until the removal trigger is understood.
+Next: inspect the configuration service and dependency validation
+offline; then verify sustained real solar flow and cumulative quantity
+on the device, with the original physical P1 assignments intact.
