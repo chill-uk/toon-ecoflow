@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
+from prepare_config import package_candidate
 
 ROOT = "00000000-ec0f-4000-8000-000000000001"
 PARENT = "00000000-ec0f-4000-8000-000000000002"
@@ -22,6 +23,8 @@ NS = "urn:hcb-hae-com:service:"
 class ProbeTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        if os.path.exists("/qmf/sbin/hdrv_p1"):
+            raise RuntimeError("Never run the fake hub test on Toon")
         cls.tmp = tempfile.TemporaryDirectory()
         cls.bin = str(pathlib.Path(cls.tmp.name) / "probe")
         cls.snapshot = pathlib.Path(cls.tmp.name) / "live.json"
@@ -431,6 +434,25 @@ class ProbeTest(unittest.TestCase):
             announcement = self.read_frame(stream)
             self.assertEqual(announcement.get("nts"), "ssdp:alive")
             self.assertEqual(announcement.find("device").get("uuid"), PARENT)
+            candidate = ET.fromstring(package_candidate())
+            peers = {d.get("uuid"): d for d in announcement.findall("device")}
+            self.assertEqual(set(peers), {PARENT, EXPORT})
+            for d in candidate.findall("device"):
+                peer = peers[d.findtext("uuid")]
+                self.assertEqual(peer.get("intAddr"), d.findtext("internalAddress"))
+                self.assertEqual(peer.get("parent"), d.findtext("parent"))
+                self.assertEqual(peer.get("type").rsplit(":", 1)[-1], d.findtext("type"))
+                self.assertEqual({s.get("type") for s in peer.findall("service")},
+                                 {prof.text for prof in d.findall("profile")})
+            # A compatibility discovery root may receive actual Z-Wave
+            # package data. Ignore it, even when it mentions a lab UUID.
+            foreign = ('<action class="response" uuid="lab:hcb_config" destuuid="%s" '
+                       'serviceid="%sConfigProvider"><u:GetPackageConfigResponse '
+                       'xmlns:u="%sConfigProvider:1"><PackageName>hdrv_zwave</PackageName>'
+                       '<Config><device><uuid>%s</uuid><name>PRIVATE-FIXTURE</name></device>'
+                       '</Config></u:GetPackageConfigResponse></action>\0'
+                       % (ROOT, SERVICE, NS, PARENT)).encode()
+            client.sendall(foreign)
             def query(dest, service, key):
                 return ('<query class="invoke" uuid="%s" destuuid="%s" serviceid="%s%s" requestid="q1">'
                         '<u:QueryStateVariable xmlns:u="%s%s:1"><varName>%s</varName><requestId>q1</requestId><timeout>10</timeout>'
@@ -453,6 +475,9 @@ class ProbeTest(unittest.TestCase):
             stdout, stderr = p.communicate(timeout=6)
             self.assertEqual(p.returncode, 0, (stdout, stderr))
             self.assertIn(b"withheld=1", stdout)
+            self.assertIn(b"IGNORED: ConfigProvider message", stdout)
+            self.assertNotIn(b"PRIVATE-FIXTURE", stdout)
+            self.assertNotIn(b"GetPackageConfigResponse", stdout)
             self.assertNotIn(b"<notify", stdout)
 
 
