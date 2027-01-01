@@ -36,6 +36,40 @@ SHA-256 of inspected binaries:
 These findings explain the observed removal, but the live cause will be
 established only after observing or preventing the missing-dependency state.
 
+## Genuine Z-Wave registration cross-check
+
+The uploaded hdrv_zwave binary (SHA-256
+264850c87f1e218a9d0c5c5dd2cd7187703361df3a0087ffbe7468f4b58f8119)
+and the same shared driver library establish these details:
+
+| Binary and virtual address | Observed behaviour |
+|---|---|
+| hdrv_zwave 0x2a5f0–0x2a7bc | Creates the export child with the parent's internal address plus `.export`, name/type ending in `_export`, parent UUID, visibility 0 and electricity quantity/flow profiles. |
+| hdrv_zwave 0x5321c | New parent defaults to visibility 1. |
+| libhcb_drv 0x1f37c; hdrv_zwave 0x2e770–0x2e814 | Flag 0x100 suppresses discovery during initialization. The interview clears it on parent/children before requesting a configuration store. Do not persist it in the candidate. |
+| libhcb_drv 0x1e458–0x1e464, 0x14f94–0x15138 | Objects acquire the driver's package name; serialization selects objects by package and stores the object UUID and optional parent. |
+| hcb_config 0x16950, 0x198cc, 0x19cfc–0x19d0c | Dependency resolution uses a global UUID lookup; object initialization separately resolves the owning package. This supports, but does not prove at runtime, independent package ownership. |
+| libhcb_drv 0xb220–0xb268; hcb_config 0x381fc–0x3823c, 0x37da8–0x37e88 | Discovery passes the advertised root type and UUID; ConfigProvider resolves an existing package and records the listener UUID. |
+| hcb_config 0x34c24–0x34d34, 0x35244–0x35254 | ConfigProvider sends package configuration to registered listener destinations. |
+| hdrv_p1 0x3f6c4–0x3f6e8 | DRM discovery listens for hdrv_zwave and happ_zware. |
+
+Keep the compatibility root type separate from the proposed object owner.
+Changing the root type to toon_ecoflow would lose the observed P1 DRM
+discovery path. Conversely, the hdrv_zwave root can cause the probe to
+receive real Z-Wave package configuration. The probe ignores ConfigProvider
+action/query/notify frames without logging their payload or replying; it
+does not request listener registration or send any ConfigProvider writes.
+The existing pre-announcement lab-UUID collision check still takes
+precedence: if a config message triggers it, stop and investigate rather
+than bypassing the check.
+
+Both the offline XML and probe now use `lab_solar.export` and the export
+child is hidden in the candidate. The child retains the extra Meter
+profile for compatibility with the experimentally observed MeterGet
+requests; the native child creation path above only establishes the two
+electricity profiles. This is a deliberate compatibility choice, not a
+claim that the candidate is byte-identical to native configuration.
+
 ## Candidate, no live changes
 
 The supplied registry stanza is from /qmf/etc/qmf_hardware.xml. The native
@@ -68,7 +102,10 @@ Inspect the registry diff against the copied input. The output is not an
 installer and does not access the device or start any service. It must not
 be deployed by the generator. Host tests verify source-byte preservation,
 failure on duplicate/missing registry metadata, CRLF handling and the new
-package's parent-child references. They do not prove native behaviour.
+package's parent-child references, visibility and consistency with both
+Python and C advertisements. The local fake hub also verifies that a
+ConfigProvider payload is ignored without a reply, disclosure or measurement.
+These tests do not prove native behaviour.
 
 ## Validation gates for a future approved live experiment
 
