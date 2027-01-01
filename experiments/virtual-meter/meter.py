@@ -86,7 +86,7 @@ class Meter:
             (EXPORT, "_export", ("Meter", "ElectricityFlowMeter",
                                  "ElectricityQuantityMeter"))):
             attrs = {"uuid": uuid, "type": DEVICE + "ZMNHXD1" + suffix,
-                     "intAddr": "lab_solar" + suffix, "version": "1"}
+                     "intAddr": "lab_solar" + (".export" if suffix else ""), "version": "1"}
             if suffix:
                 attrs["parent"] = IMPORT
             child = ET.SubElement(node, "device", attrs)
