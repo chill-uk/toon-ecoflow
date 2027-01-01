@@ -17,6 +17,7 @@ class MeterTests(unittest.TestCase):
         self.assertEqual(len(children), 2)
         self.assertEqual(children[1].get("parent"), IMPORT)
         self.assertEqual(children[1].get("type"), DEVICE + "ZMNHXD1_export")
+        self.assertEqual(children[1].get("intAddr"), children[0].get("intAddr") + ".export")
 
     def test_initialization_sequence(self):
         for kind in ("0", "1"):
