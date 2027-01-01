@@ -5,6 +5,7 @@ import unittest
 import xml.etree.ElementTree as ET
 
 from prepare_config import PACKAGE, PARENT, EXPORT, ENTRY, registry_candidate, package_candidate, prepare
+from meter import Meter
 
 FIXTURE = b'''<?xml version="1.0"?>
 <Hardware>
@@ -53,6 +54,13 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual([d.findtext("uuid") for d in (parent, child)], [PARENT, EXPORT])
         self.assertEqual(child.findtext("parent"), PARENT)
         self.assertIsNone(parent.find("parent"))
+        self.assertEqual(parent.findtext("internalAddress"), "lab_solar")
+        self.assertEqual(child.findtext("internalAddress"), "lab_solar.export")
+        self.assertEqual(parent.findtext("visibility"), "1")
+        self.assertEqual(child.findtext("visibility"), "0")
+        self.assertEqual(child.findtext("type"), "ZMNHXD1_export")
+        self.assertEqual(child.findtext("name"), "ZMNHXD1_export")
+        self.assertTrue(all(node.find("flags") is None for node in (parent, child)))
         self.assertEqual([d.findtext("package") for d in (parent, child)], [PACKAGE]*2)
         for node in (parent, child):
             self.assertEqual(set(x.text for x in node.findall("profile")) &
@@ -62,6 +70,19 @@ class ConfigTest(unittest.TestCase):
             self.assertIsNone(node.find("measureTypes"))
         self.assertNotIn(b"hdrv_p1", package_candidate())
         self.assertNotIn(b"hdrv_zwave", package_candidate())
+
+    def test_config_matches_discovery_fixture(self):
+        config = ET.fromstring(package_candidate())
+        discovery = ET.fromstring(Meter().discovery()[:-1])
+        by_uuid = {d.get("uuid"): d for d in discovery.findall("device")}
+        self.assertEqual(set(by_uuid), {PARENT, EXPORT})
+        for d in config.findall("device"):
+            peer = by_uuid[d.findtext("uuid")]
+            self.assertEqual(peer.get("intAddr"), d.findtext("internalAddress"))
+            self.assertEqual(peer.get("parent"), d.findtext("parent"))
+            self.assertEqual(peer.get("type").rsplit(":", 1)[-1], d.findtext("type"))
+            self.assertEqual({s.get("type") for s in peer.findall("service")},
+                             {p.text for p in d.findall("profile")})
 
     def test_generation_is_offline_and_source_unchanged(self):
         with tempfile.TemporaryDirectory() as tmp:
