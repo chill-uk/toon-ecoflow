@@ -49,7 +49,7 @@ static const char alive[] =
  "<service type=\"Meter\" version=\"(null)\"/>"
  "<service type=\"ElectricityFlowMeter\" version=\"(null)\"/>"
  "<service type=\"ElectricityQuantityMeter\" version=\"(null)\"/></device>"
- "<device uuid=\""EXPORT"\" type=\""DEV"ZMNHXD1_export\" intAddr=\"lab_solar_export\" parent=\""PARENT"\" version=\"1\">"
+ "<device uuid=\""EXPORT"\" type=\""DEV"ZMNHXD1_export\" intAddr=\"lab_solar.export\" parent=\""PARENT"\" version=\"1\">"
  "<service type=\"Meter\" version=\"(null)\"/>"
  "<service type=\"ElectricityFlowMeter\" version=\"(null)\"/>"
  "<service type=\"ElectricityQuantityMeter\" version=\"(null)\"/></device></discovery>";
@@ -88,6 +88,18 @@ static int attr(const char *p,const char *end,const char *key,char *out,size_t c
         p++;
     }
     return found;
+}
+/* Discovery compatibility can make us a ConfigProvider listener for the
+ * real Z-Wave package. Never process or log its configuration payload. */
+static int config_provider_frame(const char *xml){
+    const char *p=space(xml);
+    if(strncmp(p,"<action ",8)&&strncmp(p,"<query ",7)&&
+       strncmp(p,"<notify ",8))return 0;
+    p=strchr(p,' ');
+    const char *end=strchr(p,'>');
+    char service[128];
+    return end&&attr(p,end,"serviceid",service,sizeof service)==1&&
+        !strcmp(service,SVC"ConfigProvider");
 }
 struct param {char name[32],value[64];};
 static int params(const char *p,const char *end,struct param a[6]){
@@ -437,6 +449,12 @@ static int live(unsigned seconds,int measurements,int assign,int async_meter,int
             if(first){const char *x=strchr(frame,'<');if(x)xml=x;first=0;}
             if(!announced&&(strstr(xml,ROOT)||strstr(xml,PARENT)||strstr(xml,EXPORT))){
                 fprintf(stderr,"Existing probe identity found; refusing discovery\n");goto done;
+            }
+            if(config_provider_frame(xml)){
+                puts("IGNORED: ConfigProvider message (no config processed or logged)");
+                fflush(stdout);
+                used=0;
+                continue;
             }
             if(announced){
                 if(assign&&a.phase>0&&a.phase<4){
