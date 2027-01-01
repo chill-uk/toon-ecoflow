@@ -86,19 +86,24 @@ class ConfigTest(unittest.TestCase):
 
     def test_generation_is_offline_and_source_unchanged(self):
         with tempfile.TemporaryDirectory() as tmp:
-            src = Path(tmp)/"original.xml"
+            # macOS returns temporary directories under /var, which is a
+            # symlink to /private/var. Canonicalize only the trusted fixture
+            # root; the generator must still reject symlinked output paths.
+            root = Path(tmp).resolve(strict=True)
+            src = root/"original.xml"
             src.write_bytes(FIXTURE)
-            out = Path(tmp)/"candidate"
+            out = root/"candidate"
             result = prepare(src, out)
             self.assertIn("not installed", result["status"])
             self.assertEqual(src.read_bytes(), FIXTURE)
             self.assertEqual(len(list(out.iterdir())), 3)
             with self.assertRaises(ValueError):
                 prepare(src, out)
-            target = Path(tmp)/"link"
+            target = root/"link"
             target.symlink_to(out)
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, "symlinked output path"):
                 prepare(src, target/"new")
+            self.assertFalse((out/"new").exists())
 
 
 if __name__ == "__main__":
