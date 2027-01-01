@@ -12,6 +12,8 @@ import xml.etree.ElementTree as ET
 PACKAGE = "toon_ecoflow"
 PARENT = "00000000-ec0f-4000-8000-000000000002"
 EXPORT = "00000000-ec0f-4000-8000-000000000003"
+PARENT_ADDRESS = "lab_solar"
+EXPORT_ADDRESS = PARENT_ADDRESS + ".export"
 ENTRY = b'<package persistent="1" showItems="0" showDevices="0">toon_ecoflow</package>'
 MAX_SIZE = 2 * 1024 * 1024
 
@@ -78,25 +80,28 @@ def package_candidate() -> bytes:
     # probe.c advertisements. No real Z-Wave IDs, meter counters, RRD
     # names, heating settings or physical P1 assignments are represented.
     root = ET.Element("Config", packageRevision="1")
-    def add_device(uuid, kind, name, address, profiles, parent=None):
+    def add_device(uuid, kind, name, address, profiles, parent=None, visibility="1"):
         d = ET.SubElement(root, "device")
         fields = [("package", PACKAGE), ("uuid", uuid), ("type", kind),
                   ("name", name)]
         if parent:
             fields.append(("parent", parent))
-        fields.extend([("internalAddress", address), ("visibility", "1")])
+        fields.extend([("internalAddress", address), ("visibility", visibility)])
         for key, value in fields:
             ET.SubElement(d, key).text = value
         for profile in profiles:
             ET.SubElement(d, "profile").text = profile
-    add_device(PARENT, "ZMNHXD1", "EcoFlow Virtual Solar", "lab_solar",
+    add_device(PARENT, "ZMNHXD1", "EcoFlow Virtual Solar", PARENT_ADDRESS,
                ("ConnectedState", "ManufacturerSpecific", "Version",
                 "Configuration", "Meter", "ElectricityFlowMeter",
                 "ElectricityQuantityMeter"))
-    add_device(EXPORT, "ZMNHXD1_export", "EcoFlow Virtual Solar Export",
-               "lab_solar_export",
+    add_device(EXPORT, "ZMNHXD1_export", "ZMNHXD1_export",
+               EXPORT_ADDRESS,
                ("Meter", "ElectricityFlowMeter", "ElectricityQuantityMeter"),
-               parent=PARENT)
+               parent=PARENT, visibility="0")
+    # Genuine children are hidden and use a dotted export internal address.
+    # The temporary discovery-suppression flag 0x100 is cleared before save.
+    # Meter remains a compatibility profile matching the probe advertisement.
     ET.indent(root, space="  ")
     return ET.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n"
 
