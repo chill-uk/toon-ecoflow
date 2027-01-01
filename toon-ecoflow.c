@@ -24,6 +24,10 @@
 #define ROOT "a671f811-92cf-4e31-bd05-80c3782a2eb1"
 #define DEV "a671f811-92cf-4e31-bd05-80c3782a2eb2"
 #define POWER_DEV "a671f811-92cf-4e31-bd05-80c3782a2eb4"
+/* Different identities from both the test loggers and native P1 devices. */
+#define NATIVE_ROOT "a671f811-92cf-4e31-bd05-80c3782a2eb9"
+#define NATIVE_QUANTITY "a671f811-92cf-4e31-bd05-80c3782a2eba"
+#define NATIVE_POWER "a671f811-92cf-4e31-bd05-80c3782a2ebb"
 #define MAX_WH INT64_C(2147483647) /* conservative Toon integer logger limit */
 #define TIMEOUT 2500
 #define MODBUS_TIMEOUT 5000
@@ -388,8 +392,96 @@ static void trim_log(void){
     }
 }
 static int frame(int fd,const char *xml){return transfer(fd,(void*)xml,strlen(xml)+1,1,mono()+TIMEOUT);}
-static int bxt_publish(int *fd,int64_t total,double power) {
-    if(!isfinite(power)||power<0||power>100000)return -1;
+/* Read-only native solar discovery. Never announce a meter or publish a
+ * value: happ_pwrusage only discovers solar under the existing hdrv_p1 driver.
+ * The probe has its own identity and cannot collide with the test publisher. */
+#define PROBE_ROOT "a671f811-92cf-4e31-bd05-80c3782a2eb6"
+#define PROBE_FRAME_MAX 65536u
+#define PROBE_BYTES_MAX 524288u
+static int probe_read(int fd,FILE *out,int64_t deadline) {
+    char *message=malloc(PROBE_FRAME_MAX+1u);
+    if(!message)return -1;
+    unsigned used=0,bytes=0,matches=0;
+    int overflow=0,failed=0;
+    char chunk[1024];
+    while(!stop&&bytes<PROBE_BYTES_MAX) {
+        if(ready(fd,POLLIN,deadline))break;
+        ssize_t n=recv(fd,chunk,sizeof chunk,0);
+        if(n<0&&(errno==EINTR||errno==EAGAIN||errno==EWOULDBLOCK))continue;
+        if(n<=0)break;
+        for(ssize_t i=0;i<n&&bytes<PROBE_BYTES_MAX;i++,bytes++) {
+            if(chunk[i]==0) {
+                if(!overflow) {
+                    message[used]=0;
+                    /* The server greeting may precede the first XML frame. */
+                    char *xml=strstr(message,"<discovery");
+                    if(xml&&strstr(xml,"</discovery>")&&strstr(xml,"hdrv_p1")) {
+                        if(fprintf(out,"%s\n",xml)<0){failed=1;break;}
+                        matches++;
+                    }
+                }
+                used=0;overflow=0;
+            }else if(!overflow) {
+                if(used<PROBE_FRAME_MAX)message[used++]=chunk[i];
+                else overflow=1;
+            }
+        }
+        if(failed)break;
+    }
+    free(message);
+    if(fflush(out))failed=1;
+    return failed?-1:(matches?0:1);
+}
+static int probe_native(void) {
+    int fd=connect4("127.0.0.1",1337);
+    if(fd<0){perror("BoxTalk discovery connection");return 1;}
+    char msg[512];
+    snprintf(msg,sizeof msg,"<discovery nts=\"ssdp:connect\" uuid=\""PROBE_ROOT"\" type=\"urn:schemas-hcb-hae-com:device:hcb-ecoflow-probe:1\" version=\"v\" eofMarker=\"NULL\" sessionKey=\"%ld-%ld\"></discovery>",(long)getpid(),(long)time(NULL));
+    if(frame(fd,msg)){close(fd);fprintf(stderr,"Discovery handshake failed\n");return 1;}
+    int result=probe_read(fd,stdout,mono()+8000);
+    close(fd);
+    if(result)fprintf(stderr,"No complete hdrv_p1 discovery captured; this is inconclusive, not proof of absence.\n");
+    return result?1:0;
+}
+/* The legacy QML plugin can write directly to the same loggers. Fail closed
+ * when installed and its polling setting cannot be verified. The operator must
+ * also restart its GUI after editing the setting; this is a file-level guard. */
+static int legacy_disabled(const char *settings_path,const char *app_path) {
+    FILE *f=fopen(settings_path,"r");
+    if(!f){
+        if(errno!=ENOENT)return 0;
+        struct stat st;
+        return lstat(app_path,&st)<0&&errno==ENOENT;
+    }
+    char data[4097];size_t n=fread(data,1,sizeof data-1,f);
+    int ok=!ferror(f)&&n<sizeof data-1&&!memchr(data,0,n);
+    fclose(f);if(!ok)return 0;
+    data[n]=0;
+    const char *key="\"enablePolling\"";
+    char *v=strstr(data,key);
+    if(!v||strstr(v+strlen(key),key))return 0;
+    v+=strlen(key);
+    v+=strspn(v," \t\r\n");
+    if(*v++!=':')return 0;
+    v+=strspn(v," \t\r\n");
+    if(strncmp(v,"\"No\"",4))return 0;
+    v+=4;v+=strspn(v," \t\r\n");
+    return *v==','||*v=='}';
+}
+static int native_legacy_disabled(void){
+    return legacy_disabled("/mnt/data/tsc/solarpanel_userSettings.json","/qmf/qml/apps/solarPanel");
+}
+static int native_quantity(int64_t total,int64_t offset,int64_t *value) {
+    if(total<0||total>MAX_WH||offset< -MAX_WH||offset>MAX_WH)return -1;
+    int64_t n=total+offset;
+    if(n<0||n>MAX_WH)return -1;
+    *value=n;return 0;
+}
+static int bxt_publish(int *fd,int64_t total,double power,int native) {
+    if(total<0||total>MAX_WH||!isfinite(power)||power<0||power>100000)return -1;
+    const char *root=native?NATIVE_ROOT:ROOT,*quantity=native?NATIVE_QUANTITY:DEV,*flow=native?NATIVE_POWER:POWER_DEV;
+    const char *kind=native?"hcb-ecoflow-native:1":"hcb-ecoflow-test:1";
+    const char *qaddr=native?"ecoflow_native_quantity":"ecoflow_test",*paddr=native?"ecoflow_native_power":"ecoflow_test_power";
     char msg[1024];
     if(*fd>=0){
         char sink[1024];ssize_t n;
@@ -398,16 +490,16 @@ static int bxt_publish(int *fd,int64_t total,double power) {
     }
     if(*fd<0){
         *fd=connect4("127.0.0.1",1337);if(*fd<0)return -1;
-        snprintf(msg,sizeof msg,"<discovery nts=\"ssdp:connect\" uuid=\""ROOT"\" type=\"urn:schemas-hcb-hae-com:device:hcb-ecoflow-test:1\" version=\"v\" eofMarker=\"NULL\" sessionKey=\"%ld-%ld\"></discovery>",(long)getpid(),(long)time(NULL));
+        snprintf(msg,sizeof msg,"<discovery nts=\"ssdp:connect\" uuid=\"%s\" type=\"urn:schemas-hcb-hae-com:device:%s\" version=\"v\" eofMarker=\"NULL\" sessionKey=\"%ld-%ld\"></discovery>",root,kind,(long)getpid(),(long)time(NULL));
         if(frame(*fd,msg))goto fail;
     }
-    /* Reannounce before every test notification so restarted subscribers see it. */
-    if(frame(*fd,"<discovery nts=\"ssdp:alive\" uuid=\""ROOT"\" type=\"urn:schemas-hcb-hae-com:device:hcb-ecoflow-test:1\" version=\"v\"><device uuid=\""DEV"\" type=\"urn:schemas-hcb-hae-com:device:outputDevice\" intAddr=\"ecoflow_test\" version=\"1\"><service type=\"ElectricityQuantityMeter\" version=\"(null)\"/></device>"
-        "<device uuid=\""POWER_DEV"\" type=\"urn:schemas-hcb-hae-com:device:outputDevice\" intAddr=\"ecoflow_test_power\" version=\"1\"><service type=\"ElectricityFlowMeter\" version=\"(null)\"/></device></discovery>"))goto fail;
-    snprintf(msg,sizeof msg,"<notify uuid=\""DEV"\" serviceid=\"urn:hcb-hae-com:serviceId:ElectricityQuantityMeter\"><CurrentElectricityQuantity>%"PRId64"</CurrentElectricityQuantity></notify>",total);
+    /* No SetRrdDeviceUuid here: changing bindings is a separate, deliberate
+     * operator action. Publish only to our own device identities. */
+    snprintf(msg,sizeof msg,"<discovery nts=\"ssdp:alive\" uuid=\"%s\" type=\"urn:schemas-hcb-hae-com:device:%s\" version=\"v\"><device uuid=\"%s\" type=\"urn:schemas-hcb-hae-com:device:outputDevice\" intAddr=\"%s\" version=\"1\"><service type=\"ElectricityQuantityMeter\" version=\"(null)\"/></device><device uuid=\"%s\" type=\"urn:schemas-hcb-hae-com:device:outputDevice\" intAddr=\"%s\" version=\"1\"><service type=\"ElectricityFlowMeter\" version=\"(null)\"/></device></discovery>",root,kind,quantity,qaddr,flow,paddr);
     if(frame(*fd,msg))goto fail;
-    /* Publish rounded instantaneous watts, independently of checkpoint cadence. */
-    snprintf(msg,sizeof msg,"<notify uuid=\""POWER_DEV"\" serviceid=\"urn:hcb-hae-com:serviceId:ElectricityFlowMeter\"><CurrentElectricityFlow>%u</CurrentElectricityFlow></notify>",(unsigned)(power+0.5));
+    snprintf(msg,sizeof msg,"<notify uuid=\"%s\" serviceid=\"urn:hcb-hae-com:serviceId:ElectricityQuantityMeter\"><CurrentElectricityQuantity>%"PRId64"</CurrentElectricityQuantity></notify>",quantity,total);
+    if(frame(*fd,msg))goto fail;
+    snprintf(msg,sizeof msg,"<notify uuid=\"%s\" serviceid=\"urn:hcb-hae-com:serviceId:ElectricityFlowMeter\"><CurrentElectricityFlow>%u</CurrentElectricityFlow></notify>",flow,(unsigned)(power+0.5));
     if(frame(*fd,msg))goto fail;
     return 0;
 fail:close(*fd);*fd=-1;return -1;
@@ -423,10 +515,12 @@ static int ram_path(const char *p){
         !strstr(p,"/./")&&p[n-1]!='/'&&strcmp(p+n-3,"/..")&&strcmp(p+n-2,"/.");
 }
 static int same_path(const char *a,const char *b){return a&&b&&!strcmp(a,b);}
-static void usage(void){fprintf(stderr,"Usage: toon-ecoflow (--host IPv4 | --host-file PATH) [--port 502] [--unit 1] [--interval 30] [--request-gap-ms 2000] [--verbose] [--battery] [--snapshot PATH] [--once] [--state PATH [--init]] [--daily-zone ZONE] [--publish-test] [--host-file PATH --host-request PATH --settings PATH] [--log PATH] [--startup-delay SEC]\n");}
+static void usage(void){fprintf(stderr,"Usage: toon-ecoflow (--host IPv4 | --host-file PATH) [--port 502] [--unit 1] [--interval 30] [--request-gap-ms 2000] [--verbose] [--battery] [--snapshot PATH] [--once] [--state PATH [--init]] [--daily-zone ZONE] [--publish-test | --publish-native OFFSET_WH] [--host-file PATH --host-request PATH --settings PATH] [--log PATH] [--startup-delay SEC]\n       toon-ecoflow --probe-native\n");}
 int main(int argc,char **argv){
+    if(argc==2 && !strcmp(argv[1],"--probe-native")){signal(SIGINT,handle_signal);signal(SIGTERM,handle_signal);signal(SIGPIPE,SIG_IGN);return probe_native();}
     if(argc==2 && !strcmp(argv[1],"--version")){puts("toon-ecoflow 0.2.6");return 0;}
     const char *ip=NULL,*path=NULL,*snapshot=NULL,*hostfile=NULL,*request=NULL,*settings=NULL,*log=NULL,*zone=NULL;unsigned port=502,unit=1,interval=30,delay=0;int once=0,init=0,pub=0,battery=0,lock=-1,fd=-1,rc=0;
+    int native=0;int64_t offset=0;
     for(int i=1;i<argc;i++){
         const char *a=argv[i];
         if(!strcmp(a,"--once"))once=1;
@@ -434,6 +528,11 @@ int main(int argc,char **argv){
         else if(!strcmp(a,"--verbose"))verbose=1;
         else if(!strcmp(a,"--battery"))battery=1;
         else if(!strcmp(a,"--publish-test"))pub=1;
+        else if(i+1<argc&&!strcmp(a,"--publish-native")){
+            char *end;errno=0;const char *v=argv[++i];long long n=strtoll(v,&end,10);
+            if(native||errno||!*v||*end||n< -MAX_WH||n>MAX_WH)goto bad;
+            native=1;offset=(int64_t)n;
+        }
         else if(i+1<argc&&!strcmp(a,"--host"))ip=argv[++i];
         else if(i+1<argc&&!strcmp(a,"--host-file"))hostfile=argv[++i];
         else if(i+1<argc&&!strcmp(a,"--host-request"))request=argv[++i];
@@ -456,10 +555,11 @@ int main(int argc,char **argv){
         int result=read_address(hostfile,configured,1);
         if(result<0)goto bad;
         setup=result==1;
-        if(setup&&(!request||!settings||pub))goto bad;
+        if(setup&&(!request||!settings||pub||native))goto bad;
         ip=configured;
     }
-    if(!ip||(!setup&&!valid_ip(ip))||((init||pub||zone)&&!path)||
+    if(!ip||(!setup&&!valid_ip(ip))||((init||pub||native||zone)&&!path)||
+       (native&&(pub||init))||
        ((request||settings)&&(!hostfile||!request||!settings))||
        (request&&(!ram_path(request)||!ram_path(settings)))||
        (log&&!ram_path(log))||(snapshot&&!ram_path(snapshot)))goto bad;
@@ -482,6 +582,14 @@ int main(int argc,char **argv){
                           lstat(daypath,&st)<0&&errno==ENOENT;
         if((result==1&&!init&&!setup_missing)||result<0||(result==0&&init)){fprintf(stderr,"state missing/corrupt or already initialized; refusing\n");return 2;}
         durable=c;checkpoint=mono();
+        if(native){int64_t initial_native;
+            if(!native_legacy_disabled()){
+                fprintf(stderr,"native publication refused: legacy Solar Panel polling not verified disabled\n");return 2;
+            }
+            if(!durable.group||native_quantity(durable.total,offset,&initial_native)){
+                fprintf(stderr,"native publication requires existing checkpoint and valid fixed offset\n");return 2;
+            }
+        }
     }
     signal(SIGINT,handle_signal);signal(SIGTERM,handle_signal);signal(SIGPIPE,SIG_IGN);
     if(log){
@@ -577,7 +685,15 @@ int main(int argc,char **argv){
                     else fprintf(stderr,"daily checkpoint unavailable\n");
                 }
             }
-            int published=pub&&ok&&persisted&&durable.group&& !bxt_publish(&fd,durable.total,s.power);
+            int64_t native_total=0;
+            int published=pub&&ok&&persisted&&durable.group&& !bxt_publish(&fd,durable.total,s.power,0);
+            int legacy_ok=!native||native_legacy_disabled();
+            if(!legacy_ok)fprintf(stderr,"native publication held: legacy Solar Panel polling not verified disabled\n");
+            int native_published=native&&legacy_ok&&ok&&persisted&&durable.group&&
+                !native_quantity(durable.total,offset,&native_total)&&!bxt_publish(&fd,native_total,s.power,1);
+            char native_json[96]="";
+            if(native)snprintf(native_json,sizeof native_json,",\"publishedNative\":%s",
+                               native_published?"true":"false");
             struct battery b={0.0,0,0};const char *bs=NULL;
             char battery_json[320]="";
             if(battery)bs=battery_read(ip,port,unit,&s,&b);
@@ -593,9 +709,9 @@ int main(int argc,char **argv){
                     }
                 }else {capcheck.pending=0;snprintf(battery_json,sizeof battery_json,",\"battery\":{\"status\":\"%s\",\"sampledAt\":%"PRId64",\"powerW\":null,\"socPercent\":null,\"fullCapacityWh\":null,\"estimatedStoredWh\":null}",bs,battery_time);}
             }
-            snprintf(json,sizeof json,"{\"schemaVersion\":1,\"sampledAt\":%"PRId64",\"result\":\"ok\",\"groupId\":%"PRIu32",\"deviceCount\":%u,\"onlineCount\":%u,\"pvPowerW\":%.3f,\"rawSolarWh\":%"PRId64",\"adjustedSolarWh\":%"PRId64",\"status\":\"%s\",\"resetCount\":%u,\"publishedTest\":%s%s%s}",
-                now,s.group,s.devices,s.online,s.power,s.raw,c.total,status,c.resets,published?"true":"false",battery_json,daily_json);
-            rc=ok&&persisted&&(!pub||published)?0:1;
+            snprintf(json,sizeof json,"{\"schemaVersion\":1,\"sampledAt\":%"PRId64",\"result\":\"ok\",\"groupId\":%"PRIu32",\"deviceCount\":%u,\"onlineCount\":%u,\"pvPowerW\":%.3f,\"rawSolarWh\":%"PRId64",\"adjustedSolarWh\":%"PRId64",\"status\":\"%s\",\"resetCount\":%u,\"publishedTest\":%s%s%s%s}",
+                now,s.group,s.devices,s.online,s.power,s.raw,c.total,status,c.resets,published?"true":"false",battery_json,daily_json,native_json);
+            rc=ok&&persisted&&(!pub||published)&&(!native||native_published)?0:1;
         }
         if(log)fprintf(stderr,"%s\n",json);
         puts(json);fflush(stdout);
@@ -603,7 +719,7 @@ int main(int argc,char **argv){
         if(once||stop)break;
         for(unsigned t=0;t<interval&&!stop;t++)sleep(1);
     }while(!stop);
-    if(fd>=0){frame(fd,"<discovery nts=\"ssdp:byebye\" uuid=\""ROOT"\"></discovery>");close(fd);}
+    if(fd>=0){char bye[160];snprintf(bye,sizeof bye,"<discovery nts=\"ssdp:byebye\" uuid=\"%s\"></discovery>",native?NATIVE_ROOT:ROOT);frame(fd,bye);close(fd);}
     if(lock>=0)close(lock);
     return rc;
 bad:usage();return 2;

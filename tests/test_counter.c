@@ -61,7 +61,7 @@ int main(void){
      * Socketpair avoids ever connecting to a real Toon hub. */
     int peer[2];assert(socketpair(AF_UNIX,SOCK_STREAM,0,peer)==0);
     assert(fcntl(peer[0],F_SETFL,O_NONBLOCK)==0);
-    assert(bxt_publish(&peer[0],46,128.6)==0);
+    assert(bxt_publish(&peer[0],46,128.6,0)==0);
     assert(shutdown(peer[0],SHUT_WR)==0);
     char frames[4096];size_t used=0;ssize_t n;
     while((n=read(peer[1],frames+used,sizeof frames-used))>0)used+=(size_t)n;
@@ -74,5 +74,67 @@ int main(void){
     assert(strstr(f,POWER_DEV)&&strstr(f,"<CurrentElectricityFlow>129</CurrentElectricityFlow>"));
     f+=strlen(f)+1;assert(f==frames+used);
     close(peer[0]);close(peer[1]);
+    /* Fail closed if old Solar Panel is installed but unconfigured/enabled. */
+    char legacy[]="/tmp/ecoflow-legacy.XXXXXX";fd=mkstemp(legacy);assert(fd>=0);close(fd);
+    assert(!legacy_disabled(legacy,legacy));
+    FILE *setting=fopen(legacy,"w");assert(setting);
+    fputs("{\"enablePolling\":\"Yes\"}",setting);fclose(setting);
+    assert(!legacy_disabled(legacy,legacy));
+    setting=fopen(legacy,"w");assert(setting);
+    fputs("{\"enablePolling\" : \"No\"}",setting);fclose(setting);
+    assert(legacy_disabled(legacy,legacy));
+    setting=fopen(legacy,"w");assert(setting);
+    fputs("{\"enablePolling\":\"No\",\"enablePolling\":\"Yes\"}",setting);fclose(setting);
+    assert(!legacy_disabled(legacy,legacy));
+    unlink(legacy);assert(legacy_disabled(legacy,legacy));
+    /* Dedicated identities, offset arithmetic, and no native binding action. */
+    int64_t native_total=0;
+    assert(native_quantity(46,1000,&native_total)==0&&native_total==1046);
+    assert(native_quantity(46,-45,&native_total)==0&&native_total==1);
+    assert(native_quantity(46,-47,&native_total)<0);
+    assert(native_quantity(MAX_WH,1,&native_total)<0);
+    assert(socketpair(AF_UNIX,SOCK_STREAM,0,peer)==0);
+    assert(fcntl(peer[0],F_SETFL,O_NONBLOCK)==0);
+    assert(bxt_publish(&peer[0],1046,128.6,1)==0);
+    assert(shutdown(peer[0],SHUT_WR)==0);
+    used=0;while((n=read(peer[1],frames+used,sizeof frames-used))>0)used+=(size_t)n;
+    assert(n==0&&used>0&&used<sizeof frames&&frames[used-1]==0);
+    f=frames;
+    assert(strstr(f,NATIVE_ROOT)&&strstr(f,NATIVE_QUANTITY)&&strstr(f,NATIVE_POWER));
+    assert(!strstr(f,ROOT)&&!strstr(f,DEV)&&!strstr(f,"hdrv_p1")&&!strstr(f,"SetRrdDeviceUuid"));
+    f+=strlen(f)+1;assert(strstr(f,NATIVE_QUANTITY)&&strstr(f,">1046<"));
+    f+=strlen(f)+1;assert(strstr(f,NATIVE_POWER)&&strstr(f,">129<"));
+    f+=strlen(f)+1;assert(f==frames+used);
+    close(peer[0]);close(peer[1]);
+    /* Read-only audit: only complete NUL-framed P1 discoveries are printed.
+     * Other notifications and an unterminated discovery must be ignored. */
+    assert(socketpair(AF_UNIX,SOCK_STREAM,0,peer)==0);
+    const char discovery[]="BoxTalk Hub Ready.\n<discovery nts=\"ssdp:alive\" type=\"hdrv_p1\"><device intAddr=\"solar\"/></discovery>";
+    const char unrelated[]="<discovery type=\"other\"></discovery>";
+    const char notice[]="<notify uuid=\"hdrv_p1\">ignore</notify>";
+    assert(write(peer[1],unrelated,sizeof unrelated)==(ssize_t)sizeof unrelated);
+    assert(write(peer[1],notice,sizeof notice)==(ssize_t)sizeof notice);
+    assert(write(peer[1],discovery,33)==33);
+    assert(write(peer[1],discovery+33,sizeof discovery-33)==(ssize_t)(sizeof discovery-33));
+    assert(write(peer[1],discovery,sizeof discovery-1)==(ssize_t)(sizeof discovery-1));
+    assert(shutdown(peer[1],SHUT_WR)==0);
+    FILE *capture=tmpfile();assert(capture);
+    assert(probe_read(peer[0],capture,mono()+1000)==0);
+    rewind(capture);
+    char line[256];assert(fgets(line,sizeof line,capture));
+    assert(!strncmp(line,"<discovery",10)&&strstr(line,"solar")&&strstr(line,"hdrv_p1"));
+    assert(!fgets(line,sizeof line,capture));
+    fclose(capture);
+    /* The reader did not transmit any notification, subscription or query. */
+    assert(fcntl(peer[1],F_SETFL,O_NONBLOCK)==0);
+    assert(recv(peer[1],line,sizeof line,0)<0&&(errno==EAGAIN||errno==EWOULDBLOCK));
+    close(peer[0]);close(peer[1]);
+    assert(socketpair(AF_UNIX,SOCK_STREAM,0,peer)==0);
+    assert(write(peer[1],unrelated,sizeof unrelated)==(ssize_t)sizeof unrelated);
+    assert(shutdown(peer[1],SHUT_WR)==0);
+    capture=tmpfile();assert(capture);
+    assert(probe_read(peer[0],capture,mono()+1000)==1);
+    rewind(capture);assert(!fgets(line,sizeof line,capture));
+    fclose(capture);close(peer[0]);close(peer[1]);
     puts("counter and BoxTalk frame tests passed");return 0;
 }
